@@ -473,7 +473,9 @@ function verifySignedToken(token) {
 
 function isHttpsRequest(req) {
   if (!req) return false;
-  return Boolean(req.socket?.encrypted) || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  if (Boolean(req.socket?.encrypted) || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https') return true;
+  const host = String(req.headers.host || '').toLowerCase();
+  return Boolean(host) && !host.startsWith('localhost') && !host.startsWith('127.0.0.1');
 }
 
 function parseCookies(req) {
@@ -2799,7 +2801,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   const cleanSectionRoutes = new Set(['/booking', '/about', '/sponsors', '/events', '/news', '/contacts', '/login']);
-  const relativePath = (decodedPath === '/' || cleanSectionRoutes.has(decodedPath.replace(/\/+$/, '').toLowerCase()))
+  const normalizedRoute = decodedPath.replace(/\/+$/, '').toLowerCase();
+  const isCleanRoute = cleanSectionRoutes.has(normalizedRoute);
+  const relativePath = (decodedPath === '/' || isCleanRoute)
     ? 'index.html'
     : decodedPath.replace(/^[/\\]+/, '');
   const resolvedPublic = path.resolve(PUBLIC_DIR);
@@ -2819,13 +2823,24 @@ const server = http.createServer(async (req, res) => {
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     const staticHeaders = {
       ...buildSecurityHeaders(req, { isHtml: ext === '.html', isServiceWorker }),
-      'Content-Type': contentType,
-      'Content-Length': stats.size
+      'Content-Type': contentType
     };
     if (ext === '.html' || ext === '.js' || ext === '.css') {
       staticHeaders['Cache-Control'] = 'public, max-age=0, must-revalidate';
     }
     if (deviceCookieList.length) appendSetCookies(staticHeaders, deviceCookieList);
+
+    if (ext === '.html' && isCleanRoute) {
+      try {
+        const rawHtml = fs.readFileSync(resolvedTarget, 'utf8');
+        const seoHtml = renderSeoHtmlForRoute(rawHtml, normalizedRoute.slice(1));
+        staticHeaders['Content-Length'] = Buffer.byteLength(seoHtml, 'utf8');
+        res.writeHead(200, staticHeaders);
+        return res.end(seoHtml);
+      } catch (e) {}
+    }
+
+    staticHeaders['Content-Length'] = stats.size;
     res.writeHead(200, staticHeaders);
     const stream = fs.createReadStream(resolvedTarget);
     stream.on('error', () => {
@@ -2842,6 +2857,57 @@ const server = http.createServer(async (req, res) => {
     stream.pipe(res);
   });
 });
+
+function renderSeoHtmlForRoute(rawHtml, seg) {
+  const metaMap = {
+    about: {
+      secId: 'about',
+      canonical: 'https://biasharafestival.co.tz/about',
+      title: 'About Tanzania Biashara Festival (TBF) — Organizers, Vision & One-Stop Clinic',
+      desc: 'Learn about Tanzania Biashara Festival (TBF), organized by Reliance Solutions and Technology T Limited, touring all 31 regions with B2B investment forums and SME clinics.'
+    },
+    booking: {
+      secId: 'booking',
+      canonical: 'https://biasharafestival.co.tz/booking',
+      title: 'Book Exhibition Booth Online — Tanzania Biashara Festival (TBF)',
+      desc: 'Reserve your Tanzania Biashara Festival exhibition booth online from TZS 150,000 via Selcom Mobile Money, Bank Transfer, or Card and receive your QR Pass.'
+    },
+    sponsors: {
+      secId: 'sponsors',
+      canonical: 'https://biasharafestival.co.tz/sponsors',
+      title: 'Sponsors & Corporate Partners — Tanzania Biashara Festival (TBF)',
+      desc: 'Partner with Tanzania Biashara Festival across our 31-region trade tour. Explore corporate sponsorship opportunities and institutional partnerships.'
+    },
+    events: {
+      secId: 'events',
+      canonical: 'https://biasharafestival.co.tz/events',
+      title: 'Official Tour Schedule, Dates & Announcements — Tanzania Biashara Festival',
+      desc: 'Follow official host regions, exhibition grounds, dates, and live trade fair updates for Tanzania Biashara Festival across Tanzania.'
+    },
+    news: {
+      secId: 'events',
+      canonical: 'https://biasharafestival.co.tz/events',
+      title: 'Official News & Tour Updates — Tanzania Biashara Festival (TBF)',
+      desc: 'Latest announcements, regional tour news, and exhibition alerts from the Tanzania Biashara Festival Secretariat.'
+    },
+    contacts: {
+      secId: 'contacts',
+      canonical: 'https://biasharafestival.co.tz/contacts',
+      title: 'Contacts & Secretariat (+255 767 053 250) — Tanzania Biashara Festival',
+      desc: 'Contact Tanzania Biashara Festival Secretariat by phone (+255 767 053 250) or email (info@biasharafestival.co.tz).'
+    }
+  };
+  const cfg = metaMap[seg];
+  if (!cfg) return rawHtml;
+  return rawHtml
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${cfg.title}</title>`)
+    .replace(/<meta name="description" content="[^"]*"\s*\/>/i, `<meta name="description" content="${cfg.desc}" />`)
+    .replace(/<link rel="canonical" href="[^"]*"\s*\/>/i, `<link rel="canonical" href="${cfg.canonical}" />`)
+    .replace(/<meta property="og:url" content="[^"]*"\s*\/>/i, `<meta property="og:url" content="${cfg.canonical}" />`)
+    .replace(/<meta property="og:title" content="[^"]*"\s*\/>/i, `<meta property="og:title" content="${cfg.title}" />`)
+    .replace('<div id="sec-home">', '<div id="sec-home" class="hidden">')
+    .replace(`id="sec-${cfg.secId}" class="hidden `, `id="sec-${cfg.secId}" class="`);
+}
 
 function migrateDbPiiEncryptionOnce() {
   try {

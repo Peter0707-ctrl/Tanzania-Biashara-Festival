@@ -15,6 +15,42 @@ $rawBody = file_get_contents('php://input');
 $clientIp = trim(explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'] ?? ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'))[0]);
 $userAgent = trim($_SERVER['HTTP_USER_AGENT'] ?? '');
 
+function isHttpsRequestPhp() {
+    if ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')) return true;
+    $host = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+    return $host !== '' && strpos($host, 'localhost') !== 0 && strpos($host, '127.0.0.1') !== 0;
+}
+
+if ($route === 'page' && $method === 'GET') {
+    $seg = strtolower(trim((string)($_GET['path'] ?? ''), '/'));
+    $htmlFile = file_exists(__DIR__ . '/index.html') ? (__DIR__ . '/index.html') : (dirname(__DIR__) . '/index.html');
+    if (file_exists($htmlFile)) {
+        $html = @file_get_contents($htmlFile);
+        $metaMap = array(
+            'about' => array('secId' => 'about', 'canonical' => 'https://biasharafestival.co.tz/about', 'title' => 'About Tanzania Biashara Festival (TBF) — Organizers, Vision & One-Stop Clinic', 'desc' => 'Learn about Tanzania Biashara Festival (TBF), organized by Reliance Solutions and Technology T Limited, touring all 31 regions with B2B investment forums and SME clinics.'),
+            'booking' => array('secId' => 'booking', 'canonical' => 'https://biasharafestival.co.tz/booking', 'title' => 'Book Exhibition Booth Online — Tanzania Biashara Festival (TBF)', 'desc' => 'Reserve your Tanzania Biashara Festival exhibition booth online from TZS 150,000 via Selcom Mobile Money, Bank Transfer, or Card and receive your QR Pass.'),
+            'sponsors' => array('secId' => 'sponsors', 'canonical' => 'https://biasharafestival.co.tz/sponsors', 'title' => 'Sponsors & Corporate Partners — Tanzania Biashara Festival (TBF)', 'desc' => 'Partner with Tanzania Biashara Festival across our 31-region trade tour. Explore corporate sponsorship opportunities and institutional partnerships.'),
+            'events' => array('secId' => 'events', 'canonical' => 'https://biasharafestival.co.tz/events', 'title' => 'Official Tour Schedule, Dates & Announcements — Tanzania Biashara Festival', 'desc' => 'Follow official host regions, exhibition grounds, dates, and live trade fair updates for Tanzania Biashara Festival across Tanzania.'),
+            'news' => array('secId' => 'events', 'canonical' => 'https://biasharafestival.co.tz/events', 'title' => 'Official News & Tour Updates — Tanzania Biashara Festival (TBF)', 'desc' => 'Latest announcements, regional tour news, and exhibition alerts from the Tanzania Biashara Festival Secretariat.'),
+            'contacts' => array('secId' => 'contacts', 'canonical' => 'https://biasharafestival.co.tz/contacts', 'title' => 'Contacts & Secretariat (+255 767 053 250) — Tanzania Biashara Festival', 'desc' => 'Contact Tanzania Biashara Festival Secretariat by phone (+255 767 053 250) or email (info@biasharafestival.co.tz).')
+        );
+        if (isset($metaMap[$seg]) && is_string($html)) {
+            $m = $metaMap[$seg];
+            $html = preg_replace('/<title>[\s\S]*?<\/title>/i', '<title>' . $m['title'] . '</title>', $html, 1);
+            $html = preg_replace('/<meta name="description" content="[^"]*"\s*\/>/i', '<meta name="description" content="' . $m['desc'] . '" />', $html, 1);
+            $html = preg_replace('/<link rel="canonical" href="[^"]*"\s*\/>/i', '<link rel="canonical" href="' . $m['canonical'] . '" />', $html, 1);
+            $html = preg_replace('/<meta property="og:url" content="[^"]*"\s*\/>/i', '<meta property="og:url" content="' . $m['canonical'] . '" />', $html, 1);
+            $html = preg_replace('/<meta property="og:title" content="[^"]*"\s*\/>/i', '<meta property="og:title" content="' . $m['title'] . '" />', $html, 1);
+            $html = str_replace('<div id="sec-home">', '<div id="sec-home" class="hidden">', $html);
+            $html = str_replace('id="sec-' . $m['secId'] . '" class="hidden ', 'id="sec-' . $m['secId'] . '" class="', $html);
+        }
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: public, max-age=0, must-revalidate');
+        echo $html;
+        exit;
+    }
+}
+
 // Anti-Bot Shield: Block vulnerability scanners and headless form-stuffing bots
 if ($route !== 'webhooks/selcom') {
     if (preg_match('/(sqlmap|nikto|nmap|masscan|zgrab|gobuster|dirbuster|nuclei|acunetix|nessus|wfuzz|havij|libwww-perl)/i', $userAgent)) {
@@ -980,7 +1016,7 @@ if ($route === 'auth/login' && $method === 'POST') {
         'deviceId' => $devId,
         'uaFamily' => getUaFamilyPhp()
     ), 7200 * 1000);
-    $isSecure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    $isSecure = isHttpsRequestPhp();
     $cookieOpts = array('expires' => time() + 7200, 'path' => '/', 'secure' => $isSecure, 'httponly' => true, 'samesite' => 'Lax');
     setcookie('tbf_device_id', $devId, array_merge($cookieOpts, array('expires' => time() + 31536000)));
     setcookie('tbf_admin_session', $token, $cookieOpts);
@@ -989,7 +1025,7 @@ if ($route === 'auth/login' && $method === 'POST') {
 }
 
 if ($route === 'auth/logout' && $method === 'POST') {
-    $isSecure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    $isSecure = isHttpsRequestPhp();
     setcookie('tbf_admin_session', '', array('expires' => time() - 3600, 'path' => '/', 'secure' => $isSecure, 'httponly' => true, 'samesite' => 'Lax'));
     echo json_encode(array('success' => true));
     exit;

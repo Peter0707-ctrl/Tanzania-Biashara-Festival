@@ -1,7 +1,12 @@
 # Tanzania Biashara Festival (TBF) - robots.txt
 User-agent: *
 Allow: /
-Disallow: /api/
+Allow: /api/data
+Allow: /llms.txt
+Disallow: /api/admin/
+Disallow: /api/auth/
+Disallow: /api/bookings/
+Disallow: /api/webhooks/
 Disallow: /data/
 Disallow: /staging_deploy/
 Disallow: /*.json$

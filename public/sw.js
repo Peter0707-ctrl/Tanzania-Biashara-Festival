@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tbf-shell-v102';
+const CACHE_NAME = 'tbf-shell-v103';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

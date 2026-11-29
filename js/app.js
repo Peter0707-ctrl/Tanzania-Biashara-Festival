@@ -1979,7 +1979,8 @@ function startCardPhotosAutoCycle() {
 // ==========================================
 function setCookie(name, value, days = 365) {
   const expires = new Date(Date.now() + days * 864e5).toUTCString();
-  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax`;
+  const isHttps = typeof window !== 'undefined' && window.location && window.location.protocol === 'https:';
+  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax${isHttps ? '; Secure' : ''}`;
 }
 
 function getCookie(name) {
@@ -2007,7 +2008,7 @@ async function initCookieTracking() {
     isNewVisitor = true;
   }
 
-  if (!window.__tbfCookieBannerDismissed) {
+  if (!consent && !window.__tbfCookieBannerDismissed) {
     document.getElementById('cookie-consent-banner')?.classList.remove('hidden');
   }
 
@@ -3774,8 +3775,9 @@ function initRealVenueMap(regionId, venueName, venueLocation) {
     leafletMarker = L.marker([lat, lng]).addTo(leafletMap);
     leafletMarker.bindPopup(popupHtml).openPopup();
 
-    // If Admin typed a custom location/venue without stored coordinates, geocode live in Tanzania
-    if (!hasCustomCoords && venueLocation && venueLocation !== geo.location) {
+    // If Admin typed a specific real street/venue without stored coordinates, geocode live in Tanzania (skip generic placeholders)
+    const isGenericLoc = /nationwide|to be announced|tangazwa|zitatangazwa/i.test(String(venueLocation || ''));
+    if (!hasCustomCoords && !isGenericLoc && venueLocation && venueLocation !== geo.location) {
       const q = encodeURIComponent(`${venueLocation}, ${geo.name || ''}, Tanzania`);
       fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=tz&q=${q}`)
         .then(r => r.ok ? r.json() : [])

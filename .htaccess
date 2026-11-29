@@ -7,6 +7,10 @@ DirectoryIndex index.html public/index.html
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Canonical www -> apex 301 redirect for biasharafestival.co.tz
+    RewriteCond %{HTTP_HOST} ^www\.biasharafestival\.co\.tz$ [NC]
+    RewriteRule ^(.*)$ https://biasharafestival.co.tz/$1 [L,R=301]
+
     # Force HTTPS (TLS encryption for all visitor & exhibitor traffic)
     RewriteCond %{HTTPS} !=on
     RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
@@ -17,8 +21,8 @@ DirectoryIndex index.html public/index.html
     # Route API calls through api.php bridge
     RewriteRule ^api/(.*)$ api.php?route=$1 [QSA,L]
 
-    # Clean SEO section routes for Google Search & Sitelinks
-    RewriteRule ^(booking|about|sponsors|events|news|contacts|login)/?$ index.html [QSA,L]
+    # Clean SEO section routes rendered with dedicated meta/canonical & pre-selected section
+    RewriteRule ^(booking|about|sponsors|events|news|contacts|login)/?$ api.php?route=page&path=$1 [QSA,L]
 </IfModule>
 
 <IfModule mod_headers.c>
