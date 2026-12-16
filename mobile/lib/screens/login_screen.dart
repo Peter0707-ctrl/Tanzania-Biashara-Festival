@@ -103,16 +103,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _fillSampleAccount() {
-    _contactCtrl.text = TbfStore.sampleEmail;
-    _secretCtrl.text = TbfStore.samplePassword;
-    _refCtrl.clear();
-    setState(() {
-      _obscure = false;
-      _error = null;
-    });
-  }
-
   Future<void> _submitSignIn() async {
     final s = widget.store.str;
     if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -365,29 +355,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ],
-                ),
-
-                const SizedBox(height: 6),
-
-                Center(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : _fillSampleAccount,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      shape: const StadiumBorder(),
-                      backgroundColor: TbfColors.surface,
-                    ),
-                    icon: const Icon(Icons.verified_user_outlined, size: 16),
-                    label: Text(
-                      s.tr('Jaza Sample Account (Demo)', 'Fill Sample Account (Demo)', '一键填充示例账号'),
-                      style: TbfTheme.bodyStyle(
-                        size: 12.5,
-                        weight: FontWeight.w600,
-                        color: TbfColors.primary,
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),

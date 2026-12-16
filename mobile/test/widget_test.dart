@@ -182,21 +182,6 @@ void main() {
     expect(TbfStore.isValidPhoneInput('+25577304500'), isFalse);
   });
 
-  test('Sample Demo Account logs in cleanly with 2 sample booth passes', () async {
-    SharedPreferences.setMockInitialValues({});
-    final store = TbfStore(
-      apiClient: TbfApiClient(baseUrl: 'https://biasharafestival.co.tz', client: _buildMockClient()),
-    );
-    await store.loginAccount(
-      identifier: TbfStore.sampleEmail,
-      secret: TbfStore.samplePassword,
-    );
-    expect(store.isAuthenticated, isTrue);
-    expect(store.profile.businessName, 'Kilimanjaro Agro Exports Ltd');
-    expect(store.myBookings.length, 2);
-    expect(store.myBookings.first.isPaid, isTrue);
-  });
-
   test('Mandatory auth store flow: init unauthenticated -> register -> sign out -> login', () async {
     SharedPreferences.setMockInitialValues({});
     final store = TbfStore(

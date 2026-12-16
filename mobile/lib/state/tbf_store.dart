@@ -33,7 +33,6 @@ class TbfStore extends ChangeNotifier {
   String? _activeMyBookingId;
   TbfExhibitorProfile _profile = const TbfExhibitorProfile();
   bool _isAuthenticated = false;
-  bool _isDemoSession = false;
   int _localFailedAttempts = 0;
   int _localLockedUntilMs = 0;
   final List<TbfCartItem> _cart = [];
@@ -45,7 +44,6 @@ class TbfStore extends ChangeNotifier {
   String get lang => _lang;
   TbfStrings get str => TbfStrings(_lang);
   bool get isAuthenticated => _isAuthenticated;
-  bool get isDemoSession => _isDemoSession;
   bool get hasCompletedOnboarding => _isAuthenticated;
   bool get isLoading => _loading;
   String? get loadError => _loadError;
@@ -171,7 +169,6 @@ class TbfStore extends ChangeNotifier {
     _lang = prefs.getString('tbf_lang') ?? 'en';
     final authToken = await PlatformBridge.secureGet('tbf_auth_session_v1');
     _isAuthenticated = authToken != null && authToken.isNotEmpty;
-    _isDemoSession = authToken == 'sample-demo-session';
     String? profRaw = await PlatformBridge.secureGet('tbf_profile_v1');
     if (profRaw == null || profRaw.isEmpty) {
       final legacyProf = prefs.getString('tbf_profile_v1');
@@ -386,77 +383,8 @@ class TbfStore extends ChangeNotifier {
 
     await PlatformBridge.secureSet('tbf_auth_session_v1', '');
     _isAuthenticated = false;
-    _isDemoSession = false;
     _myBookings = [];
     notifyListeners();
-  }
-
-  static const String sampleEmail = 'demo@biasharafestival.co.tz';
-  static const String samplePhone = '+255712000100';
-  static const String samplePassword = 'Demo2026!';
-
-  bool _matchesSampleAccount(String identifier, String secret) {
-    final idLower = identifier.trim().toLowerCase();
-    final digits = identifier.replaceAll(RegExp(r'\D'), '');
-    final idOk = idLower == sampleEmail ||
-        (digits.length >= 9 && digits.endsWith('712000100'));
-    return idOk && secret == samplePassword;
-  }
-
-  Future<void> _activateSampleSession() async {
-    await saveProfile(const TbfExhibitorProfile(
-      businessName: 'Kilimanjaro Agro Exports Ltd',
-      contactPerson: 'Amina Juma',
-      phone: samplePhone,
-      email: sampleEmail,
-      sector: 'Agribusiness & Food Processing',
-      tagline: 'Organic Tanzanian Coffee, Spices & Export Packaging',
-    ));
-    await PlatformBridge.secureSet('tbf_auth_session_v1', 'sample-demo-session');
-    _isAuthenticated = true;
-    _isDemoSession = true;
-    _myBookings = [];
-    final sampleBookings = [
-      TbfBooking(
-        id: 'TBF-BIZ-2026',
-        businessName: 'Kilimanjaro Agro Exports Ltd',
-        contactPerson: 'Amina Juma',
-        phone: samplePhone,
-        email: sampleEmail,
-        cities: const ['Dar es Salaam'],
-        sector: 'Agribusiness & Food Processing',
-        packageId: 'standard-booth',
-        packageName: 'Standard SME Exhibition Booth (3m x 3m)',
-        boothCode: 'B-08',
-        totalAmount: 350000,
-        status: 'PAID',
-        paymentMethod: 'M-Pesa / Selcom',
-        tagline: 'Organic Tanzanian Coffee, Spices & Export Packaging',
-        createdAt: DateTime.now().subtract(const Duration(days: 2)).toIso8601String(),
-        paidAt: DateTime.now().subtract(const Duration(days: 2)).toIso8601String(),
-        localPin: '482910',
-      ),
-      TbfBooking(
-        id: 'TBF-SME-2026',
-        businessName: 'Savannah Pure Honey Co',
-        contactPerson: 'Amina Juma',
-        phone: samplePhone,
-        email: sampleEmail,
-        cities: const ['Arusha'],
-        sector: 'Cosmetics, Fashion & Crafts',
-        packageId: 'sme-desk',
-        packageName: 'SME Mini Trade Desk',
-        boothCode: 'SME-14',
-        totalAmount: 150000,
-        status: 'PAID',
-        paymentMethod: 'Selcom Pay',
-        tagline: 'Raw Forest Honey & Natural Beeswax Products',
-        createdAt: DateTime.now().subtract(const Duration(days: 1)).toIso8601String(),
-        paidAt: DateTime.now().subtract(const Duration(days: 1)).toIso8601String(),
-        localPin: '482910',
-      ),
-    ];
-    _upsertBookings(sampleBookings, overridePin: '482910');
   }
 
   Future<void> loginAccount({
@@ -470,11 +398,6 @@ class TbfStore extends ChangeNotifier {
       throw TbfApiException('Too many failed attempts. Wait ${waitSec}s before trying again.', statusCode: 429);
     }
     final idTrim = identifier.trim();
-    if (_matchesSampleAccount(idTrim, secret)) {
-      _localFailedAttempts = 0;
-      await _activateSampleSession();
-      return;
-    }
     Map<String, dynamic> res;
     try {
       res = await api.mobileLogin(
@@ -483,7 +406,6 @@ class TbfStore extends ChangeNotifier {
         ref: ref,
       );
       _localFailedAttempts = 0;
-      _isDemoSession = false;
     } on TbfApiException catch (e) {
       if (e.statusCode != 404) {
         if (e.statusCode == 401) {
@@ -506,7 +428,6 @@ class TbfStore extends ChangeNotifier {
             (inDigits.length >= 9 && savedPhone.endsWith(inDigits.substring(inDigits.length - 9)));
         if (matchesId && _verifyLocalSecret(savedEmail, secret, (m['hash'] ?? '').toString())) {
           _localFailedAttempts = 0;
-          _isDemoSession = false;
           await saveProfile(TbfExhibitorProfile(
             businessName: (m['businessName'] ?? '').toString(),
             contactPerson: (m['contactPerson'] ?? '').toString(),
@@ -528,7 +449,6 @@ class TbfStore extends ChangeNotifier {
         ref: ref,
         pin: secret.trim(),
       );
-      _isDemoSession = false;
     }
 
     final user = res['user'] as Map<String, dynamic>?;
@@ -566,7 +486,6 @@ class TbfStore extends ChangeNotifier {
     final tok = (res['token'] ?? 'auth-ok').toString();
     await PlatformBridge.secureSet('tbf_auth_session_v1', tok);
     _isAuthenticated = true;
-    _isDemoSession = false;
     _myBookings = [];
     if (list.isNotEmpty) {
       _upsertBookings(list, overridePin: RegExp(r'^\d{6}$').hasMatch(secret.trim()) ? secret.trim() : null);
@@ -952,7 +871,6 @@ class TbfStore extends ChangeNotifier {
     _activeMyBookingId = null;
     _lastGatewayFeedback = null;
     _isAuthenticated = false;
-    _isDemoSession = false;
     _pollTimer?.cancel();
     notifyListeners();
     await PlatformBridge.secureSet('tbf_saved_bookings_v1', '');
