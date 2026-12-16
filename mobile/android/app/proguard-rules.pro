@@ -1,0 +1,6 @@
+-keep class tz.co.biasharafestival.tbf_mobile.** { *; }
+-dontwarn io.flutter.embedding.**
+-keep class com.journeyapps.barcodescanner.** { *; }
+-keep class com.google.zxing.** { *; }
+-dontwarn com.journeyapps.barcodescanner.**
+-dontwarn com.google.zxing.**

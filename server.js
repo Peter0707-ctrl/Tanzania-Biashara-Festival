@@ -1094,11 +1094,23 @@ function verifyOrganizerCredentials(db, emailLower, secret) {
   return null;
 }
 
-function resolveExhibitorEmailLogin(db, { emailInput, refInput, pin, lockKey, deviceId }) {
-  const emailIdx = computeBlindIndex(emailInput);
-  const emailMatches = (db.bookings || []).filter(b => bookingMatchesEmail(b, emailInput, emailIdx));
+function resolveExhibitorEmailLogin(db, { emailInput, phoneTail = '', refInput, pin, lockKey, deviceId }) {
+  const emailIdx = emailInput ? computeBlindIndex(emailInput) : '';
+  const phoneIdx = phoneTail ? computeBlindIndex(phoneTail) : '';
+  const emailMatches = (db.bookings || []).filter(b => {
+    const eMatch = emailInput ? bookingMatchesEmail(b, emailInput, emailIdx) : false;
+    let pMatch = false;
+    if (phoneTail) {
+      if (b.phoneIdx && b.phoneIdx === phoneIdx) {
+        pMatch = true;
+      } else {
+        pMatch = normalizePhoneTail(decryptField(b.phone)) === phoneTail;
+      }
+    }
+    return emailInput && phoneTail ? (eMatch || pMatch) : (emailInput ? eMatch : pMatch);
+  });
   if (!emailMatches.length) {
-    return { status: 404, body: { success: false, error: 'Invalid email, reference, or PIN/password.' } };
+    return { status: 404, body: { success: false, error: 'Invalid email, phone, reference, or PIN/password.' } };
   }
 
   let found = null;
@@ -1106,10 +1118,11 @@ function resolveExhibitorEmailLogin(db, { emailInput, refInput, pin, lockKey, de
     found = emailMatches.find(b => {
       const bId = String(b.id || '').trim().toUpperCase();
       const bCtrl = decryptField(b.controlNumber).trim().toUpperCase();
-      return (bId && bId === refInput) || (bCtrl && bCtrl === refInput);
+      const bBatch = String(b.batchId || '').trim().toUpperCase();
+      return (bId && bId === refInput) || (bCtrl && bCtrl === refInput) || (bBatch && bBatch === refInput);
     });
     if (!found) {
-      return { status: 404, body: { success: false, error: 'Invalid email, reference, or PIN/password.' } };
+      return { status: 404, body: { success: false, error: 'Invalid email, phone, reference, or PIN/password.' } };
     }
     const hasPin = Boolean(found.accessPinHash);
     if (!pin) {
@@ -1152,11 +1165,20 @@ function resolveExhibitorEmailLogin(db, { emailInput, refInput, pin, lockKey, de
   }
 
   pinLockoutStore.delete(lockKey);
-  const manageToken = signPayload({
-    role: 'booking_owner',
-    bookingId: found.id,
-    deviceId
-  }, MANAGE_TOKEN_TTL_MS);
+  const unlockedList = emailMatches.filter(b =>
+    (b.accessPinHash && verifySecret(pin, b.accessPinHash)) ||
+    (found.emailIdx && b.emailIdx === found.emailIdx && found.phoneIdx && b.phoneIdx === found.phoneIdx) ||
+    b.id === found.id
+  );
+  const safeList = (unlockedList.length ? unlockedList : [found]).map(b => {
+    const token = signPayload({
+      role: 'booking_owner',
+      bookingId: b.id,
+      deviceId
+    }, MANAGE_TOKEN_TTL_MS);
+    return toSafeBookingReceipt(b, { unmasked: true, hasPin: Boolean(b.accessPinHash), stepUpRequired: false, manageToken: token });
+  });
+  const primarySafe = safeList.find(x => x.id === found.id) || safeList[0];
 
   return {
     status: 200,
@@ -1164,7 +1186,8 @@ function resolveExhibitorEmailLogin(db, { emailInput, refInput, pin, lockKey, de
       success: true,
       role: 'exhibitor',
       unlocked: true,
-      booking: toSafeBookingReceipt(found, { unmasked: true, hasPin: true, stepUpRequired: false, manageToken })
+      booking: primarySafe,
+      bookings: safeList
     }
   };
 }
@@ -1176,6 +1199,8 @@ function toSafeBookingReceipt(b, { unmasked = false, hasPin = false, stepUpRequi
   const plainEmail = decryptField(b.email);
   return {
     id: b.id,
+    ...(b.batchId ? { batchId: b.batchId } : {}),
+    ...(b.selcomOrderId ? { selcomOrderId: b.selcomOrderId } : {}),
     controlNumber: unmasked ? (plainCtrl || '-') : (plainCtrl ? `***${String(plainCtrl).slice(-4)}` : '-'),
     selcomReference: b.selcomReference || null,
     selcomGatewayUrl: unmasked ? (b.selcomGatewayUrl || null) : null,
@@ -1504,6 +1529,192 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // API: Mobile App Exhibitor Registration (Company + Contact + Password)
+  if (pathname === '/api/mobile/register' && req.method === 'POST') {
+    const rate = checkRateLimit(`mobile-reg:${ctx.deviceId}:${ctx.clientIp}`, 12, 15 * 60 * 1000, ctx.clientIp);
+    if (!rate.allowed) {
+      return sendJSON(res, 429, { success: false, retryAfterSec: rate.retryAfterSec, error: `Too many attempts. Wait ${rate.retryAfterSec}s.` }, {}, deviceCookieList);
+    }
+    try {
+      const payload = await parseBody(req);
+      if (hasHoneypotTripped(payload) || !verifyBotFormToken(payload._tbfBotToken, 600)) {
+        return sendJSON(res, 403, { success: false, error: 'Automated bot submission rejected. Please retry.' }, {}, deviceCookieList);
+      }
+      const businessName = sanitizeTextInput(payload.businessName, 120);
+      const contactPerson = sanitizeTextInput(payload.contactPerson, 100);
+      const phone = sanitizeTextInput(payload.phone, 32);
+      const email = sanitizeTextInput(payload.email, 120).toLowerCase();
+      const password = String(payload.password || '');
+      const sector = sanitizeTextInput(payload.sector || 'Biashara & Huduma', 80);
+
+      if (!businessName || !contactPerson || normalizePhoneTail(phone).length < 9 || !isValidEmail(email) || password.length < 6) {
+        return sendJSON(res, 400, {
+          success: false,
+          error: 'Company name, contact person, valid 9+ digit phone, valid email, and password (6+ chars) are required.'
+        }, {}, deviceCookieList);
+      }
+
+      const emailIdx = computeBlindIndex(email);
+      const phoneIdx = computeBlindIndex(normalizePhoneTail(phone));
+      const out = await withDbTransaction(db => {
+        if (!Array.isArray(db.mobileUsers)) db.mobileUsers = [];
+        const duplicate = db.mobileUsers.find(u =>
+          (u.emailIdx && u.emailIdx === emailIdx) || (u.phoneIdx && u.phoneIdx === phoneIdx)
+        );
+        if (duplicate) {
+          return { dirty: false, value: { conflict: true } };
+        }
+        const newUser = {
+          id: 'USR-' + crypto.randomInt(10000, 99999),
+          businessName,
+          sector,
+          contactPerson: encryptField(contactPerson),
+          phone: encryptField(phone),
+          email: encryptField(email),
+          emailIdx,
+          phoneIdx,
+          passwordHash: hashSecret(password),
+          createdAt: new Date().toISOString()
+        };
+        db.mobileUsers.unshift(newUser);
+
+        const related = (db.bookings || []).filter(b =>
+          (b.emailIdx && b.emailIdx === emailIdx) || (b.phoneIdx && b.phoneIdx === phoneIdx)
+        ).map(b => {
+          const token = signPayload({ role: 'booking_owner', bookingId: b.id, deviceId: ctx.deviceId }, MANAGE_TOKEN_TTL_MS);
+          return toSafeBookingReceipt(b, { unmasked: true, hasPin: Boolean(b.accessPinHash), stepUpRequired: false, manageToken: token });
+        });
+
+        const sessionToken = signPayload({
+          role: 'mobile_user',
+          userId: newUser.id,
+          deviceId: ctx.deviceId
+        }, MANAGE_TOKEN_TTL_MS);
+
+        return {
+          dirty: true,
+          value: {
+            conflict: false,
+            token: sessionToken,
+            user: {
+              id: newUser.id,
+              businessName: newUser.businessName,
+              sector: newUser.sector,
+              contactPerson,
+              phone,
+              email
+            },
+            bookings: related
+          }
+        };
+      });
+
+      if (out.conflict) {
+        return sendJSON(res, 409, { success: false, error: 'An account with this email or phone already exists. Please Sign In.' }, {}, deviceCookieList);
+      }
+      return sendJSON(res, 201, { success: true, ...out }, {}, deviceCookieList);
+    } catch (err) {
+      return sendJSON(res, err.statusCode || 400, { success: false, error: 'Invalid registration payload.' }, {}, deviceCookieList);
+    }
+  }
+
+  // API: Mobile App Login (Registered Account Password OR Web Booking PIN)
+  if (pathname === '/api/mobile/login' && req.method === 'POST') {
+    const rate = checkRateLimit(`mobile-login:${ctx.deviceId}:${ctx.clientIp}`, 30, 15 * 60 * 1000, ctx.clientIp);
+    if (!rate.allowed) {
+      return sendJSON(res, 429, { success: false, retryAfterSec: rate.retryAfterSec, error: `Too many login attempts. Wait ${rate.retryAfterSec}s.` }, {}, deviceCookieList);
+    }
+    try {
+      const payload = await parseBody(req);
+      const rawId = String(payload.identifier || payload.email || payload.phone || '').trim();
+      const secret = String(payload.password ?? payload.pin ?? payload.secret ?? '');
+      const emailInput = rawId.includes('@') ? rawId.toLowerCase() : '';
+      const phoneTail = rawId.includes('@') ? '' : normalizePhoneTail(rawId);
+
+      if ((!emailInput && phoneTail.length < 9) || !secret) {
+        return sendJSON(res, 400, { success: false, error: 'Email/Phone and Password or 6-Digit PIN are required.' }, {}, deviceCookieList);
+      }
+
+      const lockKey = `mobile-login:${emailInput || phoneTail}:${ctx.deviceId}`;
+      const lockState = getLockoutState(pinLockoutStore, lockKey);
+      if (lockState.locked) {
+        return sendJSON(res, 429, { success: false, locked: true, retryAfterSec: lockState.retryAfterSec, error: `Too many failed attempts. Try again in ${lockState.retryAfterSec}s.` }, {}, deviceCookieList);
+      }
+
+      const db = readDbClean();
+      const emailIdx = emailInput ? computeBlindIndex(emailInput) : '';
+      const phoneIdx = phoneTail ? computeBlindIndex(phoneTail) : '';
+      const matchedUser = (db.mobileUsers || []).find(u =>
+        (emailIdx && u.emailIdx === emailIdx) || (phoneIdx && u.phoneIdx === phoneIdx)
+      );
+
+      if (matchedUser && verifySecret(secret, matchedUser.passwordHash)) {
+        pinLockoutStore.delete(lockKey);
+        const uEmail = decryptField(matchedUser.email);
+        const uPhone = decryptField(matchedUser.phone);
+        const uContact = decryptField(matchedUser.contactPerson);
+        const related = (db.bookings || []).filter(b =>
+          (matchedUser.emailIdx && b.emailIdx === matchedUser.emailIdx) ||
+          (matchedUser.phoneIdx && b.phoneIdx === matchedUser.phoneIdx)
+        ).map(b => {
+          const token = signPayload({ role: 'booking_owner', bookingId: b.id, deviceId: ctx.deviceId }, MANAGE_TOKEN_TTL_MS);
+          return toSafeBookingReceipt(b, { unmasked: true, hasPin: Boolean(b.accessPinHash), stepUpRequired: false, manageToken: token });
+        });
+        const sessionToken = signPayload({ role: 'mobile_user', userId: matchedUser.id, deviceId: ctx.deviceId }, MANAGE_TOKEN_TTL_MS);
+        return sendJSON(res, 200, {
+          success: true,
+          token: sessionToken,
+          user: {
+            id: matchedUser.id,
+            businessName: matchedUser.businessName,
+            sector: matchedUser.sector || 'Biashara & Huduma',
+            contactPerson: uContact,
+            phone: uPhone,
+            email: uEmail
+          },
+          bookings: related,
+          booking: related[0] || null
+        }, {}, deviceCookieList);
+      }
+
+      // Fallback: check if they entered a valid Booking 6-digit PIN from web/app booking
+      const pinOutcome = resolveExhibitorEmailLogin(db, {
+        emailInput,
+        phoneTail,
+        refInput: String(payload.ref || '').trim().toUpperCase(),
+        pin: secret.trim(),
+        lockKey,
+        deviceId: ctx.deviceId
+      });
+      if (pinOutcome.status === 200 && pinOutcome.body && pinOutcome.body.booking) {
+        const b = pinOutcome.body.booking;
+        const sessionToken = signPayload({ role: 'mobile_user', userId: b.id, deviceId: ctx.deviceId }, MANAGE_TOKEN_TTL_MS);
+        return sendJSON(res, 200, {
+          success: true,
+          token: sessionToken,
+          user: {
+            id: b.id,
+            businessName: b.businessName,
+            sector: b.sector || 'Biashara & Huduma',
+            contactPerson: b.contactPerson,
+            phone: b.phone,
+            email: b.email
+          },
+          bookings: pinOutcome.body.bookings || [b],
+          booking: b
+        }, {}, deviceCookieList);
+      }
+
+      const fail = recordFailure(pinLockoutStore, lockKey, 5, 15 * 60 * 1000);
+      return sendJSON(res, fail.lockedUntil ? 429 : 401, {
+        success: false,
+        error: fail.lockedUntil ? 'Too many invalid attempts. Locked for 15 minutes.' : 'Invalid Email/Phone or Password/PIN.'
+      }, {}, deviceCookieList);
+    } catch (err) {
+      return sendJSON(res, 400, { success: false, error: 'Invalid login payload.' }, {}, deviceCookieList);
+    }
+  }
+
   // API: Admin Overview (Protected)
   if (pathname === '/api/admin/overview' && req.method === 'GET') {
     const session = verifyAdminRequest(req);
@@ -1782,7 +1993,7 @@ const server = http.createServer(async (req, res) => {
 
   // API: Create Booking (Booking-First Final Checkout + Race Guard + Access PIN + Auto-Expiry)
   if (pathname === '/api/bookings' && req.method === 'POST') {
-    const rate = checkRateLimit(`book:${ctx.deviceId}:${ctx.clientIp}`, 5, 15 * 60 * 1000, ctx.clientIp);
+    const rate = checkRateLimit(`book:${ctx.deviceId}:${ctx.clientIp}`, 15, 15 * 60 * 1000, ctx.clientIp);
     if (!rate.allowed) {
       return sendJSON(res, 429, {
         success: false,
@@ -1806,13 +2017,14 @@ const server = http.createServer(async (req, res) => {
         : [];
       const holdToken = payload.holdToken ? sanitizeTextInput(payload.holdToken, 80) : null;
 
-      if (!businessName || !contactPerson || normalizePhoneTail(phone).length < 9 || !isValidEmail(email) || !/^[A-Z]{2,8}-\d{1,3}$/.test(boothCode) || !cities.length) {
+      if (!businessName || !contactPerson || normalizePhoneTail(phone).length < 9 || !isValidEmail(email) || !/^[A-Z]{1,8}-\d{1,3}$/.test(boothCode) || !cities.length) {
         return sendJSON(res, 400, {
           success: false,
           error: 'Business name, contact person, valid email, valid 9+ digit phone, boothCode, and at least one city are required.'
         }, {}, deviceCookieList);
       }
 
+      const dbSnapshot = readDbClean();
       const reqDeviceHash = crypto.createHash('sha256').update(ctx.deviceId).digest('hex').slice(0, 16);
       const reqEmailIdx = computeBlindIndex(email);
       const reqPhoneIdx = computeBlindIndex(normalizePhoneTail(phone));
@@ -1820,17 +2032,26 @@ const server = http.createServer(async (req, res) => {
         if (String(b.status || '').toLowerCase() !== 'awaiting payment') return false;
         return b.ownerDeviceHash === reqDeviceHash || (b.emailIdx && b.emailIdx === reqEmailIdx) || (b.phoneIdx && b.phoneIdx === reqPhoneIdx);
       }).length;
-      if (activeUnpaidCount >= 2) {
+      if (activeUnpaidCount >= 5) {
         return sendJSON(res, 429, {
           success: false,
-          error: 'Una booking 2 ambazo bado hazijalipiwa. Tafadhali kamilisha malipo au ghairi booking iliyopo kwanza.'
+          error: 'Una booking 5 ambazo bado hazijalipiwa. Tafadhali kamilisha malipo au ghairi mojawapo kwanza.'
         }, {}, deviceCookieList);
       }
 
       const refNum = 'TBF-BIZ-' + crypto.randomInt(1000, 9999);
-      const accessPin = String(crypto.randomInt(100000, 999999));
+      let accessPin = String(crypto.randomInt(100000, 999999));
+      const reusePinRef = sanitizeTextInput(payload.reusePinRef || '', 40).toUpperCase();
+      const reusePin = sanitizeTextInput(payload.reusePin || '', 12);
+      if (reusePinRef && /^\d{6}$/.test(reusePin)) {
+        const refMatch = (dbSnapshot.bookings || []).find(b =>
+          String(b.id || '').toUpperCase() === reusePinRef &&
+          ((b.emailIdx && b.emailIdx === reqEmailIdx) || (b.phoneIdx && b.phoneIdx === reqPhoneIdx)) &&
+          b.accessPinHash && verifySecret(reusePin, b.accessPinHash)
+        );
+        if (refMatch) accessPin = reusePin;
+      }
       const clientRequestId = payload.clientRequestId ? String(payload.clientRequestId).trim().slice(0, 64) : '';
-      const dbSnapshot = readDbClean();
       const canonicalPricing = computeCanonicalBoothAmount(
         dbSnapshot,
         boothCode,
@@ -1954,6 +2175,223 @@ const server = http.createServer(async (req, res) => {
       }, {}, deviceCookieList);
     } catch (err) {
       return sendJSON(res, err.statusCode || 400, { success: false, error: err.statusCode === 413 ? err.message : 'Invalid booking payload' }, {}, deviceCookieList);
+    }
+  }
+
+  // API: Create Multi-Business / Multi-Booth Batch Booking (up to 5 unpaid booths in one checkout)
+  if (pathname === '/api/bookings/batch' && req.method === 'POST') {
+    const rate = checkRateLimit(`book:${ctx.deviceId}:${ctx.clientIp}`, 15, 15 * 60 * 1000, ctx.clientIp);
+    if (!rate.allowed) {
+      return sendJSON(res, 429, {
+        success: false,
+        retryAfterSec: rate.retryAfterSec,
+        error: `Booking rate limit reached. Please wait ${rate.retryAfterSec}s before creating another reservation.`
+      }, {}, deviceCookieList);
+    }
+    try {
+      const payload = await parseBody(req);
+      if (hasHoneypotTripped(payload) || !verifyBotFormToken(payload._tbfBotToken, 800)) {
+        return sendJSON(res, 403, { success: false, error: 'Automated bot submission rejected. Please refresh and submit normally.' }, {}, deviceCookieList);
+      }
+      const itemsRaw = Array.isArray(payload.items) ? payload.items : [];
+      if (!itemsRaw.length || itemsRaw.length > 5) {
+        return sendJSON(res, 400, { success: false, error: 'Chagua kati ya banda 1 hadi 5 kwenye oda moja.' }, {}, deviceCookieList);
+      }
+      const contactPerson = sanitizeTextInput(payload.contactPerson, 100);
+      const phone = sanitizeTextInput(payload.phone, 32);
+      const email = sanitizeTextInput(payload.email, 120).toLowerCase();
+      const cities = Array.isArray(payload.cities)
+        ? payload.cities.map(c => sanitizeTextInput(c, 50)).filter(Boolean).slice(0, 35)
+        : [];
+      const holdToken = payload.holdToken ? sanitizeTextInput(payload.holdToken, 80) : null;
+      const clientRequestId = payload.clientRequestId ? String(payload.clientRequestId).trim().slice(0, 64) : '';
+
+      if (!contactPerson || normalizePhoneTail(phone).length < 9 || !isValidEmail(email) || !cities.length) {
+        return sendJSON(res, 400, { success: false, error: 'Jina la mhusika, simu, email na mkoa vinahitajika.' }, {}, deviceCookieList);
+      }
+
+      const parsedItems = [];
+      const seenCodes = new Set();
+      for (const it of itemsRaw) {
+        const bName = sanitizeTextInput((it && it.businessName) || payload.businessName, 120);
+        const bCode = sanitizeTextInput(it && it.boothCode, 20).toUpperCase();
+        if (!bName || !/^[A-Z]{1,8}-\d{1,3}$/.test(bCode)) {
+          return sendJSON(res, 400, { success: false, error: 'Kila banda linahitaji jina la biashara na namba sahihi ya banda.' }, {}, deviceCookieList);
+        }
+        if (seenCodes.has(bCode)) {
+          return sendJSON(res, 400, { success: false, error: `Banda ${bCode} limejirudia kwenye kikapu chako.` }, {}, deviceCookieList);
+        }
+        seenCodes.add(bCode);
+        parsedItems.push({
+          businessName: bName,
+          tagline: sanitizeTextInput((it && it.tagline) || payload.tagline || 'Bidhaa na huduma bora kwa wateja na wawekezaji mikoani.', 240),
+          sector: sanitizeTextInput((it && it.sector) || payload.sector || 'Biashara & Huduma', 80),
+          packageId: sanitizeTextInput((it && it.packageId) || payload.packageId || 'standard-booth', 48),
+          packageName: sanitizeTextInput((it && it.packageName) || payload.packageName || 'Standard SME Booth (3m x 3m)', 80),
+          boothCode: bCode
+        });
+      }
+
+      const dbSnapshot = readDbClean();
+      const reqDeviceHash = crypto.createHash('sha256').update(ctx.deviceId).digest('hex').slice(0, 16);
+      const reqEmailIdx = computeBlindIndex(email);
+      const reqPhoneIdx = computeBlindIndex(normalizePhoneTail(phone));
+      const activeUnpaidCount = (dbSnapshot.bookings || []).filter(b => {
+        if (String(b.status || '').toLowerCase() !== 'awaiting payment') return false;
+        return b.ownerDeviceHash === reqDeviceHash || (b.emailIdx && b.emailIdx === reqEmailIdx) || (b.phoneIdx && b.phoneIdx === reqPhoneIdx);
+      }).length;
+      if (activeUnpaidCount + parsedItems.length > 5) {
+        return sendJSON(res, 429, {
+          success: false,
+          error: `Tayari una booking ${activeUnpaidCount} zisizolipiwa. Ukomo wa pamoja ni mabanda 5.`
+        }, {}, deviceCookieList);
+      }
+
+      let accessPin = String(crypto.randomInt(100000, 999999));
+      const reusePinRef = sanitizeTextInput(payload.reusePinRef || '', 40).toUpperCase();
+      const reusePin = sanitizeTextInput(payload.reusePin || '', 12);
+      if (reusePinRef && /^\d{6}$/.test(reusePin)) {
+        const refMatch = (dbSnapshot.bookings || []).find(b =>
+          String(b.id || '').toUpperCase() === reusePinRef &&
+          ((b.emailIdx && b.emailIdx === reqEmailIdx) || (b.phoneIdx && b.phoneIdx === reqPhoneIdx)) &&
+          b.accessPinHash && verifySecret(reusePin, b.accessPinHash)
+        );
+        if (refMatch) accessPin = reusePin;
+      }
+
+      const batchOrderId = 'TBF-GRP-' + crypto.randomInt(1000, 9999);
+      let totalBatchAmount = 0;
+      const pricedItems = parsedItems.map((it, idx) => {
+        const canonical = computeCanonicalBoothAmount(dbSnapshot, it.boothCode, it.packageId, cities.length);
+        totalBatchAmount += canonical.totalAmount;
+        return {
+          ...it,
+          refNum: parsedItems.length === 1 ? ('TBF-BIZ-' + crypto.randomInt(1000, 9999)) : `${batchOrderId}-${idx + 1}`,
+          totalAmount: canonical.totalAmount
+        };
+      });
+      const selcomOrderId = pricedItems.length === 1 ? pricedItems[0].refNum : batchOrderId;
+      const payMethodVal = sanitizeTextInput(payload.paymentMethod || 'M-Pesa / Mixx by Yas / Airtel Money', 64);
+
+      const selcomRes = await createSelcomOrderAndPush({
+        orderId: selcomOrderId,
+        amount: totalBatchAmount,
+        buyerName: contactPerson,
+        buyerEmail: email,
+        buyerPhone: phone,
+        boothCode: pricedItems.map(x => x.boothCode).join(','),
+        cities,
+        paymentMethod: payMethodVal,
+        triggerPush: true
+      });
+      const controlNum = (selcomRes.orderCreated && selcomRes.controlNumber)
+        ? selcomRes.controlNumber
+        : ('TBF-' + selcomOrderId.replace(/^TBF-(BIZ|GRP)-/, '') + '-' + crypto.randomInt(1000, 9999));
+
+      const outcome = await withDbTransaction(db => {
+        if (clientRequestId) {
+          const existingList = (db.bookings || []).filter(b => b.clientRequestId === clientRequestId);
+          if (existingList.length) {
+            return {
+              dirty: false,
+              value: {
+                deduplicated: true,
+                booking: toSafeBookingReceipt(existingList[0], { unmasked: true, hasPin: true, stepUpRequired: false }),
+                bookings: existingList.map(x => toSafeBookingReceipt(x, { unmasked: true, hasPin: true, stepUpRequired: false })),
+                selcom: selcomRes,
+                liveStats: getLiveStats(db),
+                db: sanitizePublicDb(db)
+              }
+            };
+          }
+        }
+
+        for (const it of pricedItems) {
+          const conflict = findBoothConflict(db, it.boothCode, cities, holdToken);
+          if (conflict) return { dirty: false, value: { conflict, boothCode: it.boothCode } };
+        }
+        if (holdToken) db.boothHolds = db.boothHolds.filter(h => h.holdToken !== holdToken);
+
+        const pinHash = hashSecret(accessPin);
+        const safeEmail = email.slice(0, 120);
+        const safePhone = phone.slice(0, 32);
+        const expiresIso = new Date(Date.now() + UNPAID_BOOKING_TTL_MS).toISOString();
+        const createdIso = new Date().toISOString();
+
+        const createdBookings = pricedItems.map((it, idx) => {
+          const rec = {
+            id: it.refNum,
+            batchId: pricedItems.length > 1 ? batchOrderId : undefined,
+            selcomOrderId,
+            controlNumber: encryptField(controlNum),
+            selcomReference: selcomRes.reference || null,
+            selcomGatewayUrl: selcomRes.gatewayUrl || null,
+            selcomPushSent: Boolean(selcomRes.pushSent),
+            selcomTransId: selcomRes.transId || null,
+            accessPinHash: pinHash,
+            clientRequestId: clientRequestId && idx === 0 ? clientRequestId : undefined,
+            ownerDeviceHash: reqDeviceHash,
+            businessName: it.businessName.slice(0, 120),
+            tagline: it.tagline,
+            contactPerson: encryptField(contactPerson.slice(0, 100)),
+            phone: encryptField(safePhone),
+            email: encryptField(safeEmail),
+            emailIdx: reqEmailIdx,
+            phoneIdx: reqPhoneIdx,
+            sector: it.sector,
+            packageId: it.packageId,
+            packageName: it.packageName,
+            boothCode: it.boothCode,
+            cities,
+            totalAmount: it.totalAmount,
+            paymentMethod: payMethodVal,
+            featured: true,
+            status: 'Awaiting Payment',
+            paymentExpiresAt: expiresIso,
+            createdAt: createdIso
+          };
+          db.bookings.unshift(rec);
+          db.regions.forEach(region => {
+            if (cities.includes(region.name)) {
+              if (!Array.isArray(region.bookedCodes)) region.bookedCodes = [];
+              if (!region.bookedCodes.includes(it.boothCode)) {
+                region.bookedCodes.push(it.boothCode);
+                region.bookedBooths = region.bookedCodes.length;
+              }
+            }
+          });
+          return rec;
+        });
+
+        const safeBookings = createdBookings.map(x => {
+          const token = signPayload({ role: 'booking_owner', bookingId: x.id, deviceId: ctx.deviceId }, MANAGE_TOKEN_TTL_MS);
+          return toSafeBookingReceipt(x, { unmasked: true, hasPin: true, stepUpRequired: false, manageToken: token });
+        });
+        return {
+          dirty: true,
+          value: {
+            batchId: pricedItems.length > 1 ? batchOrderId : null,
+            booking: safeBookings[0],
+            bookings: safeBookings,
+            accessPin,
+            selcom: selcomRes,
+            liveStats: getLiveStats(db),
+            db: sanitizePublicDb(db)
+          }
+        };
+      });
+
+      if (outcome.conflict) {
+        return sendJSON(res, 409, {
+          success: false,
+          errorCode: outcome.conflict.type === 'HELD' ? 'BOOTH_HELD' : 'BOOTH_BOOKED',
+          error: `Banda ${outcome.boothCode} tayari limechukuliwa au limeshikiliwa.`
+        }, {}, deviceCookieList);
+      }
+
+      return sendJSON(res, 201, { success: true, ...outcome }, {}, deviceCookieList);
+    } catch (err) {
+      return sendJSON(res, err.statusCode || 400, { success: false, error: err.statusCode === 413 ? err.message : 'Invalid batch booking payload' }, {}, deviceCookieList);
     }
   }
 
@@ -2114,27 +2552,36 @@ const server = http.createServer(async (req, res) => {
 
       if (verifiedPaid) {
         await withDbTransaction(db => {
-          const b = (db.bookings || []).find(x => String(x.id || '').toUpperCase() === orderId);
-          if (!b) return { dirty: false };
-          b.status = 'Paid';
-          b.lastPaymentOutcome = 'PAID';
-          b.lastGatewayMessage = liveCheck.gatewayMessage || '';
-          b.paymentExpiresAt = null;
-          b.paidAt = new Date().toISOString();
-          if (liveCheck.reference || payload.reference) b.selcomReference = String(liveCheck.reference || payload.reference);
-          if (liveCheck.transId || payload.transid) b.selcomTransId = String(liveCheck.transId || payload.transid);
-          if (liveCheck.channel || payload.channel) b.paymentMethod = `Selcom (${sanitizeTextInput(liveCheck.channel || payload.channel, 40)})`;
+          const matches = (db.bookings || []).filter(x =>
+            String(x.id || '').toUpperCase() === orderId || String(x.selcomOrderId || '').toUpperCase() === orderId
+          );
+          if (!matches.length) return { dirty: false };
+          for (const b of matches) {
+            b.status = 'Paid';
+            b.lastPaymentOutcome = 'PAID';
+            b.lastGatewayMessage = liveCheck.gatewayMessage || '';
+            b.paymentExpiresAt = null;
+            b.paidAt = new Date().toISOString();
+            if (liveCheck.reference || payload.reference) b.selcomReference = String(liveCheck.reference || payload.reference);
+            if (liveCheck.transId || payload.transid) b.selcomTransId = String(liveCheck.transId || payload.transid);
+            if (liveCheck.channel || payload.channel) b.paymentMethod = `Selcom (${sanitizeTextInput(liveCheck.channel || payload.channel, 40)})`;
+          }
           return { dirty: true };
         });
       } else if (['INSUFFICIENT_FUNDS', 'CANCELLED', 'FAILED'].includes(liveCheck.outcome)) {
         await withDbTransaction(db => {
-          const b = (db.bookings || []).find(x => String(x.id || '').toUpperCase() === orderId);
-          if (!b || String(b.status || '').toLowerCase() !== 'awaiting payment') return { dirty: false };
-          b.lastPaymentOutcome = liveCheck.outcome;
-          b.lastGatewayMessage = liveCheck.gatewayMessage || '';
-          b.status = liveCheck.outcome === 'CANCELLED' ? 'Cancelled' : 'Expired';
-          b.paymentExpiresAt = null;
-          (b.cities || []).forEach(cityName => recalcRegionCodeIfUnused(db, cityName, b.boothCode));
+          const matches = (db.bookings || []).filter(x =>
+            (String(x.id || '').toUpperCase() === orderId || String(x.selcomOrderId || '').toUpperCase() === orderId) &&
+            String(x.status || '').toLowerCase() === 'awaiting payment'
+          );
+          if (!matches.length) return { dirty: false };
+          for (const b of matches) {
+            b.lastPaymentOutcome = liveCheck.outcome;
+            b.lastGatewayMessage = liveCheck.gatewayMessage || '';
+            b.status = liveCheck.outcome === 'CANCELLED' ? 'Cancelled' : 'Expired';
+            b.paymentExpiresAt = null;
+            (b.cities || []).forEach(cityName => recalcRegionCodeIfUnused(db, cityName, b.boothCode));
+          }
           return { dirty: true };
         });
       }
@@ -2154,17 +2601,18 @@ const server = http.createServer(async (req, res) => {
     try {
       const payload = await parseBody(req);
       const emailInput = String(payload.email || '').trim().toLowerCase();
+      const phoneTail = normalizePhoneTail(payload.phone || '');
       const refInput = String(payload.ref || '').trim().toUpperCase();
       const pin = String(payload.pin || '').trim();
 
-      if (!emailInput || !emailInput.includes('@') || (!refInput && !pin)) {
+      if ((!emailInput && phoneTail.length < 9) || (!refInput && !pin)) {
         return sendJSON(res, 400, {
           success: false,
-          error: 'Email address and either a Booking ID / Payment Reference or 6-digit Security PIN are required.'
+          error: 'Email/Phone and either a Booking ID / Payment Reference or 6-digit Security PIN are required.'
         }, {}, deviceCookieList);
       }
 
-      const lockKey = `email-login:${emailInput}:${ctx.deviceId}`;
+      const lockKey = `email-login:${emailInput || phoneTail}:${ctx.deviceId}`;
       const lockState = getLockoutState(pinLockoutStore, lockKey);
       if (lockState.locked) {
         return sendJSON(res, 429, {
@@ -2177,7 +2625,8 @@ const server = http.createServer(async (req, res) => {
 
       const db = readDbClean();
       const outcome = resolveExhibitorEmailLogin(db, {
-        emailInput,
+        emailInput: emailInput.includes('@') ? emailInput : '',
+        phoneTail,
         refInput,
         pin,
         lockKey,
@@ -2218,21 +2667,24 @@ const server = http.createServer(async (req, res) => {
       let gatewayMessage = found.lastGatewayMessage || '';
       let updatedPublicDb = null;
       if (stLower !== 'paid' && stLower !== 'confirmed' && getSelcomConfig().configured) {
-        const liveSelcom = await querySelcomOrderStatus(found.id);
+        const checkOrderId = String(found.selcomOrderId || found.id).toUpperCase();
+        const liveSelcom = await querySelcomOrderStatus(checkOrderId);
         livePaymentStatus = liveSelcom.outcome || (liveSelcom.paid ? 'PAID' : 'PENDING');
         gatewayMessage = liveSelcom.gatewayMessage || '';
         if (liveSelcom.paid) {
           const updated = await withDbTransaction(txDb => {
-            const b = txDb.bookings.find(x => x.id === found.id);
-            if (!b) return { dirty: false, value: null };
-            b.status = 'Paid';
-            b.lastPaymentOutcome = 'PAID';
-            b.lastGatewayMessage = gatewayMessage;
-            b.paymentExpiresAt = null;
-            b.paidAt = new Date().toISOString();
-            if (liveSelcom.reference) b.selcomReference = liveSelcom.reference;
-            if (liveSelcom.transId) b.selcomTransId = liveSelcom.transId;
-            return { dirty: true, value: { booking: b, pubDb: sanitizePublicDb(txDb) } };
+            const matches = txDb.bookings.filter(x => x.id === found.id || (found.selcomOrderId && x.selcomOrderId === found.selcomOrderId));
+            if (!matches.length) return { dirty: false, value: null };
+            for (const b of matches) {
+              b.status = 'Paid';
+              b.lastPaymentOutcome = 'PAID';
+              b.lastGatewayMessage = gatewayMessage;
+              b.paymentExpiresAt = null;
+              b.paidAt = new Date().toISOString();
+              if (liveSelcom.reference) b.selcomReference = liveSelcom.reference;
+              if (liveSelcom.transId) b.selcomTransId = liveSelcom.transId;
+            }
+            return { dirty: true, value: { booking: matches.find(x => x.id === found.id) || matches[0], pubDb: sanitizePublicDb(txDb) } };
           });
           if (updated && updated.booking) {
             found = updated.booking;
@@ -2240,16 +2692,16 @@ const server = http.createServer(async (req, res) => {
           }
         } else if (['INSUFFICIENT_FUNDS', 'CANCELLED', 'FAILED'].includes(livePaymentStatus)) {
           const updated = await withDbTransaction(txDb => {
-            const b = txDb.bookings.find(x => x.id === found.id);
-            if (!b) return { dirty: false, value: null };
-            b.lastPaymentOutcome = livePaymentStatus;
-            b.lastGatewayMessage = gatewayMessage;
-            if (String(b.status || '').toLowerCase() === 'awaiting payment') {
+            const matches = txDb.bookings.filter(x => (x.id === found.id || (found.selcomOrderId && x.selcomOrderId === found.selcomOrderId)) && String(x.status || '').toLowerCase() === 'awaiting payment');
+            if (!matches.length) return { dirty: false, value: null };
+            for (const b of matches) {
+              b.lastPaymentOutcome = livePaymentStatus;
+              b.lastGatewayMessage = gatewayMessage;
               b.status = livePaymentStatus === 'CANCELLED' ? 'Cancelled' : 'Expired';
               b.paymentExpiresAt = null;
               (b.cities || []).forEach(cityName => recalcRegionCodeIfUnused(txDb, cityName, b.boothCode));
             }
-            return { dirty: true, value: { booking: b, pubDb: sanitizePublicDb(txDb) } };
+            return { dirty: true, value: { booking: matches.find(x => x.id === found.id) || matches[0], pubDb: sanitizePublicDb(txDb) } };
           });
           if (updated && updated.booking) {
             found = updated.booking;
@@ -2291,18 +2743,30 @@ const server = http.createServer(async (req, res) => {
       }
 
       pinLockoutStore.delete(lockKey);
-      const manageToken = signPayload({
-        role: 'booking_owner',
-        bookingId: found.id,
-        deviceId: ctx.deviceId
-      }, MANAGE_TOKEN_TTL_MS);
+      const latestDb = readDbClean();
+      const latestFound = (latestDb.bookings || []).find(x => x.id === found.id) || found;
+      const relatedList = (latestDb.bookings || []).filter(b =>
+        b.id === latestFound.id ||
+        (latestFound.batchId && b.batchId === latestFound.batchId) ||
+        ((b.accessPinHash && verifySecret(pin, b.accessPinHash)) && ((latestFound.emailIdx && b.emailIdx === latestFound.emailIdx) || (latestFound.phoneIdx && b.phoneIdx === latestFound.phoneIdx)))
+      );
+      const safeBookings = relatedList.map(b => {
+        const tok = signPayload({
+          role: 'booking_owner',
+          bookingId: b.id,
+          deviceId: ctx.deviceId
+        }, MANAGE_TOKEN_TTL_MS);
+        return toSafeBookingReceipt(b, { unmasked: true, hasPin: true, stepUpRequired: false, manageToken: tok });
+      });
+      const primarySafe = safeBookings.find(x => x.id === latestFound.id) || safeBookings[0];
 
       return sendJSON(res, 200, {
         success: true,
         livePaymentStatus,
         gatewayMessage,
         ...(updatedPublicDb ? { db: updatedPublicDb } : {}),
-        booking: toSafeBookingReceipt(found, { unmasked: true, hasPin: true, stepUpRequired: false, manageToken })
+        booking: primarySafe,
+        bookings: safeBookings
       }, {}, deviceCookieList);
     } catch (err) {
       return sendJSON(res, err.statusCode || 400, { success: false, error: err.statusCode === 413 ? err.message : 'Invalid booking lookup payload' }, {}, deviceCookieList);

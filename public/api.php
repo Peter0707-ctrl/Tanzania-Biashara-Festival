@@ -917,6 +917,8 @@ function formatBookingReceiptPhp($b, $unmasked = true, $manageToken = '') {
     $contact = (string)($b['contactPerson'] ?? '-');
     return array(
         'id' => $b['id'] ?? '',
+        'batchId' => $b['batchId'] ?? null,
+        'selcomOrderId' => $b['selcomOrderId'] ?? null,
         'controlNumber' => $unmasked ? $ctrl : ('***' . substr($ctrl, -4)),
         'selcomReference' => $b['selcomReference'] ?? null,
         'selcomGatewayUrl' => $unmasked ? ($b['selcomGatewayUrl'] ?? null) : null,
@@ -1181,9 +1183,9 @@ if ($route === 'bookings' && $method === 'POST') {
             $unpaidCount++;
         }
     }
-    if ($unpaidCount >= 2) {
+    if ($unpaidCount >= 5) {
         http_response_code(429);
-        echo json_encode(array('success' => false, 'error' => 'Una booking 2 ambazo bado hazijalipiwa. Tafadhali kamilisha malipo au ghairi booking iliyopo kwanza.'));
+        echo json_encode(array('success' => false, 'error' => 'Una booking 5 ambazo bado hazijalipiwa. Tafadhali kamilisha malipo au ghairi mojawapo kwanza.'));
         exit;
     }
 
@@ -1287,6 +1289,164 @@ if ($route === 'bookings' && $method === 'POST') {
     echo json_encode(array(
         'success' => true,
         'booking' => formatBookingReceiptPhp($newBooking, true, $newBooking['manageToken']),
+        'accessPin' => $accessPin,
+        'selcom' => $selcomRes,
+        'liveStats' => buildLiveStatsPhp($db),
+        'db' => sanitizePublicDbPhp($db)
+    ));
+    exit;
+}
+
+if ($route === 'bookings/batch' && $method === 'POST') {
+    checkIpRateLimitPhp('bookings', 15, 900);
+    rejectIfHoneypotPhp($payload);
+    rejectUnlessValidBotTokenPhp($payload, 800);
+    $itemsRaw = isset($payload['items']) && is_array($payload['items']) ? $payload['items'] : array();
+    if (empty($itemsRaw) || count($itemsRaw) > 5) {
+        http_response_code(400);
+        echo json_encode(array('success' => false, 'error' => 'Chagua kati ya banda 1 hadi 5 kwenye oda moja.'));
+        exit;
+    }
+    $contactPerson = trim($payload['contactPerson'] ?? '');
+    $phone = trim($payload['phone'] ?? '');
+    $email = strtolower(trim($payload['email'] ?? ''));
+    $cities = isset($payload['cities']) && is_array($payload['cities']) ? array_values(array_filter($payload['cities'])) : array();
+    $holdToken = trim($payload['holdToken'] ?? '');
+    $clientRequestId = trim($payload['clientRequestId'] ?? '');
+    if ($contactPerson === '' || strlen(normalizePhoneTailPhp($phone)) < 9 || strpos($email, '@') === false || empty($cities)) {
+        http_response_code(400);
+        echo json_encode(array('success' => false, 'error' => 'Jina la mhusika, simu, email na mkoa vinahitajika.'));
+        exit;
+    }
+    $parsedItems = array();
+    $seenCodes = array();
+    foreach ($itemsRaw as $it) {
+        if (!is_array($it)) continue;
+        $bName = trim($it['businessName'] ?? ($payload['businessName'] ?? ''));
+        $bCode = strtoupper(trim($it['boothCode'] ?? ''));
+        if ($bName === '' || !preg_match('/^[A-Z]{1,8}-\d{1,3}$/', $bCode) || in_array($bCode, $seenCodes, true)) {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'error' => 'Kila banda linahitaji jina la biashara na namba tofauti ya banda.'));
+            exit;
+        }
+        $seenCodes[] = $bCode;
+        $parsedItems[] = array(
+            'businessName' => substr($bName, 0, 120),
+            'tagline' => trim($it['tagline'] ?? ($payload['tagline'] ?? 'Bidhaa na huduma bora kwa wateja na wawekezaji mikoani.')),
+            'sector' => trim($it['sector'] ?? ($payload['sector'] ?? 'Biashara & Huduma')),
+            'packageId' => trim($it['packageId'] ?? ($payload['packageId'] ?? 'standard-booth')),
+            'packageName' => trim($it['packageName'] ?? ($payload['packageName'] ?? 'Standard SME Booth (3m x 3m)')),
+            'boothCode' => $bCode
+        );
+    }
+    $unpaidCount = 0;
+    $reqTail = normalizePhoneTailPhp($phone);
+    foreach (($db['bookings'] ?? array()) as $eb) {
+        if (strtolower(trim($eb['status'] ?? '')) !== 'awaiting payment') continue;
+        if (($eb['clientIp'] ?? '') === $clientIp || strtolower(trim($eb['email'] ?? '')) === $email || ($reqTail !== '' && normalizePhoneTailPhp($eb['phone'] ?? '') === $reqTail)) {
+            $unpaidCount++;
+        }
+    }
+    if ($unpaidCount + count($parsedItems) > 5) {
+        http_response_code(429);
+        echo json_encode(array('success' => false, 'error' => "Tayari una booking {$unpaidCount} zisizolipiwa. Ukomo wa pamoja ni mabanda 5."));
+        exit;
+    }
+    foreach ($parsedItems as $it) {
+        if (findBoothConflictPhp($db, $it['boothCode'], $cities, $holdToken)) {
+            http_response_code(409);
+            echo json_encode(array('success' => false, 'error' => "Banda {$it['boothCode']} tayari limechukuliwa."));
+            exit;
+        }
+    }
+    if ($holdToken !== '') {
+        $filtered = array();
+        foreach ($db['boothHolds'] as $h) {
+            if (($h['holdToken'] ?? '') !== $holdToken) $filtered[] = $h;
+        }
+        $db['boothHolds'] = $filtered;
+    }
+    $batchOrderId = 'TBF-GRP-' . mt_rand(1000, 9999);
+    $accessPin = (string)mt_rand(100000, 999999);
+    $defaultPrices = array('SME' => 150000, 'B' => 350000, 'FOOD' => 400000, 'A' => 750000);
+    $cityCount = max(1, count($cities));
+    $totalBatch = 0;
+    foreach ($parsedItems as $idx => &$it) {
+        $prefix = strtoupper(explode('-', $it['boothCode'])[0] ?? 'B');
+        $unitPrice = $defaultPrices[$prefix] ?? 350000;
+        foreach (($db['boothPackages'] ?? array()) as $pkg) {
+            if (($pkg['id'] ?? '') === $it['packageId'] && strtoupper($pkg['zonePrefix'] ?? '') === $prefix) {
+                $unitPrice = max(100000, (float)($pkg['price'] ?? $unitPrice));
+                break;
+            }
+        }
+        $sub = $unitPrice * $cityCount;
+        $disc = $cityCount >= 2 ? round($sub * 0.15) : 0;
+        $it['totalAmount'] = $sub - $disc;
+        $it['refNum'] = count($parsedItems) === 1 ? ('TBF-BIZ-' . mt_rand(1000, 9999)) : ($batchOrderId . '-' . ($idx + 1));
+        $totalBatch += $it['totalAmount'];
+    }
+    unset($it);
+    $selcomOrderId = count($parsedItems) === 1 ? $parsedItems[0]['refNum'] : $batchOrderId;
+    $paymentMethod = trim($payload['paymentMethod'] ?? 'M-Pesa / Mixx by Yas / Airtel Money');
+    $selcomRes = createSelcomOrderAndPushPhp($selcomOrderId, $totalBatch, $contactPerson, $email, $phone, implode(',', $seenCodes), $cities, $paymentMethod, true);
+    $controlNum = (!empty($selcomRes['orderCreated']) && !empty($selcomRes['controlNumber'])) ? $selcomRes['controlNumber'] : ('TBF-' . mt_rand(1000, 9999) . '-' . mt_rand(1000, 9999));
+
+    $createdReceipts = array();
+    $expiresIso = gmdate('c', time() + 600);
+    $createdIso = gmdate('c');
+    foreach ($parsedItems as $idx => $it) {
+        $mToken = bin2hex(random_bytes(16));
+        $rec = array(
+            'id' => $it['refNum'],
+            'batchId' => count($parsedItems) > 1 ? $batchOrderId : null,
+            'selcomOrderId' => $selcomOrderId,
+            'controlNumber' => $controlNum,
+            'selcomReference' => $selcomRes['reference'] ?? null,
+            'selcomGatewayUrl' => $selcomRes['gatewayUrl'] ?? null,
+            'selcomPushSent' => !empty($selcomRes['pushSent']),
+            'selcomTransId' => $selcomRes['transId'] ?? null,
+            'accessPin' => $accessPin,
+            'manageToken' => $mToken,
+            'clientRequestId' => ($idx === 0) ? $clientRequestId : '',
+            'businessName' => $it['businessName'],
+            'tagline' => $it['tagline'],
+            'contactPerson' => $contactPerson,
+            'phone' => $phone,
+            'email' => $email,
+            'sector' => $it['sector'],
+            'packageId' => $it['packageId'],
+            'packageName' => $it['packageName'],
+            'boothCode' => $it['boothCode'],
+            'cities' => $cities,
+            'totalAmount' => $it['totalAmount'],
+            'paymentMethod' => $paymentMethod,
+            'featured' => true,
+            'clientIp' => $clientIp,
+            'status' => 'Awaiting Payment',
+            'paymentExpiresAt' => $expiresIso,
+            'createdAt' => $createdIso
+        );
+        array_unshift($db['bookings'], $rec);
+        $createdReceipts[] = formatBookingReceiptPhp($rec, true, $mToken);
+        foreach ($db['regions'] as &$reg) {
+            if (in_array($reg['name'] ?? '', $cities, true)) {
+                if (!isset($reg['bookedCodes']) || !is_array($reg['bookedCodes'])) $reg['bookedCodes'] = array();
+                if (!in_array($it['boothCode'], $reg['bookedCodes'], true)) {
+                    $reg['bookedCodes'][] = $it['boothCode'];
+                    $reg['bookedBooths'] = count($reg['bookedCodes']);
+                }
+            }
+        }
+        unset($reg);
+    }
+    writeDbPhp($db);
+    http_response_code(201);
+    echo json_encode(array(
+        'success' => true,
+        'batchId' => count($parsedItems) > 1 ? $batchOrderId : null,
+        'booking' => $createdReceipts[0],
+        'bookings' => $createdReceipts,
         'accessPin' => $accessPin,
         'selcom' => $selcomRes,
         'liveStats' => buildLiveStatsPhp($db),
@@ -1624,6 +1784,21 @@ if (($route === 'bookings/lookup' || $route === 'bookings/email-login' || $route
         }
     }
 
+    $relatedBookings = array();
+    if ($unmasked) {
+        $fEmail = strtolower(trim($found['email'] ?? ''));
+        $fTail = normalizePhoneTailPhp($found['phone'] ?? '');
+        foreach (($db['bookings'] ?? array()) as $rb) {
+            $sameContact = ($fEmail !== '' && strtolower(trim($rb['email'] ?? '')) === $fEmail) || ($fTail !== '' && normalizePhoneTailPhp($rb['phone'] ?? '') === $fTail);
+            $pinOk = ($pin !== '' && isset($rb['accessPin']) && hash_equals((string)$rb['accessPin'], $pin));
+            if (($rb['id'] ?? '') === ($found['id'] ?? '') || ($sameContact && $pinOk) || (!empty($found['batchId']) && ($rb['batchId'] ?? '') === $found['batchId'])) {
+                $relatedBookings[] = formatBookingReceiptPhp($rb, true, $rb['manageToken'] ?? bin2hex(random_bytes(8)));
+            }
+        }
+    }
+    if (empty($relatedBookings)) {
+        $relatedBookings[] = formatBookingReceiptPhp($found, $unmasked, $unmasked ? ($found['manageToken'] ?? bin2hex(random_bytes(8))) : '');
+    }
     echo json_encode(array(
         'success' => true,
         'role' => 'exhibitor',
@@ -1631,6 +1806,7 @@ if (($route === 'bookings/lookup' || $route === 'bookings/email-login' || $route
         'livePaymentStatus' => $livePaymentStatus,
         'gatewayMessage' => $gatewayMessage,
         'booking' => formatBookingReceiptPhp($found, $unmasked, $unmasked ? ($found['manageToken'] ?? bin2hex(random_bytes(8))) : ''),
+        'bookings' => $relatedBookings,
         'db' => sanitizePublicDbPhp($db),
         'liveStats' => buildLiveStatsPhp($db)
     ));
@@ -1666,6 +1842,149 @@ if ($route === 'visitor-ping' && $method === 'POST') {
         'liveStats' => buildLiveStatsPhp($db),
         'regions' => $db['regions'] ?? array()
     ));
+    exit;
+}
+
+if ($route === 'mobile/register' && $method === 'POST') {
+    checkIpRateLimitPhp('mobile-reg', 12, 900);
+    rejectIfHoneypotPhp($payload);
+    rejectUnlessValidBotTokenPhp($payload, 600);
+    $businessName = substr(trim((string)($payload['businessName'] ?? '')), 0, 120);
+    $contactPerson = substr(trim((string)($payload['contactPerson'] ?? '')), 0, 100);
+    $phone = substr(trim((string)($payload['phone'] ?? '')), 0, 32);
+    $email = strtolower(substr(trim((string)($payload['email'] ?? '')), 0, 120));
+    $password = (string)($payload['password'] ?? '');
+    $sector = substr(trim((string)($payload['sector'] ?? 'Biashara & Huduma')), 0, 80);
+    $phoneTail = normalizePhoneTailPhp($phone);
+
+    if ($businessName === '' || $contactPerson === '' || strlen($phoneTail) < 9 || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($password) < 6) {
+        http_response_code(400);
+        echo json_encode(array('success' => false, 'error' => 'Company name, contact person, valid 9+ digit phone, valid email, and password (6+ chars) are required.'));
+        exit;
+    }
+
+    if (!isset($db['mobileUsers']) || !is_array($db['mobileUsers'])) $db['mobileUsers'] = array();
+    foreach ($db['mobileUsers'] as $u) {
+        if (strtolower(trim($u['email'] ?? '')) === $email || ($phoneTail !== '' && normalizePhoneTailPhp($u['phone'] ?? '') === $phoneTail)) {
+            http_response_code(409);
+            echo json_encode(array('success' => false, 'error' => 'An account with this email or phone already exists. Please Sign In.'));
+            exit;
+        }
+    }
+
+    $newUser = array(
+        'id' => 'USR-' . mt_rand(10000, 99999),
+        'businessName' => $businessName,
+        'sector' => $sector,
+        'contactPerson' => $contactPerson,
+        'phone' => $phone,
+        'email' => $email,
+        'passwordHash' => password_hash($password, PASSWORD_BCRYPT),
+        'createdAt' => gmdate('c')
+    );
+    array_unshift($db['mobileUsers'], $newUser);
+    writeDbPhp($db);
+
+    $related = array();
+    foreach (($db['bookings'] ?? array()) as $b) {
+        if (strtolower(trim($b['email'] ?? '')) === $email || ($phoneTail !== '' && normalizePhoneTailPhp($b['phone'] ?? '') === $phoneTail)) {
+            $related[] = formatBookingReceiptPhp($b, true, $b['manageToken'] ?? bin2hex(random_bytes(8)));
+        }
+    }
+    http_response_code(201);
+    echo json_encode(array(
+        'success' => true,
+        'token' => bin2hex(random_bytes(16)),
+        'user' => array(
+            'id' => $newUser['id'],
+            'businessName' => $businessName,
+            'sector' => $sector,
+            'contactPerson' => $contactPerson,
+            'phone' => $phone,
+            'email' => $email
+        ),
+        'bookings' => $related
+    ));
+    exit;
+}
+
+if ($route === 'mobile/login' && $method === 'POST') {
+    checkIpRateLimitPhp('mobile-login', 30, 900);
+    $rawId = trim((string)($payload['identifier'] ?? ($payload['email'] ?? ($payload['phone'] ?? ''))));
+    $secret = (string)($payload['password'] ?? ($payload['pin'] ?? ($payload['secret'] ?? '')));
+    $isEmail = strpos($rawId, '@') !== false;
+    $email = $isEmail ? strtolower($rawId) : '';
+    $phoneTail = $isEmail ? '' : normalizePhoneTailPhp($rawId);
+
+    if (($email === '' && strlen($phoneTail) < 9) || $secret === '') {
+        http_response_code(400);
+        echo json_encode(array('success' => false, 'error' => 'Email/Phone and Password or 6-Digit PIN are required.'));
+        exit;
+    }
+
+    $idBucket = 'mob-login-' . substr(sha1($email !== '' ? $email : $phoneTail), 0, 12);
+    checkIpRateLimitPhp($idBucket, 8, 900);
+
+    foreach (($db['mobileUsers'] ?? array()) as $u) {
+        $uEmail = strtolower(trim($u['email'] ?? ''));
+        $uTail = normalizePhoneTailPhp($u['phone'] ?? '');
+        $match = ($email !== '' && $uEmail === $email) || ($phoneTail !== '' && $uTail === $phoneTail);
+        if ($match && !empty($u['passwordHash']) && password_verify($secret, (string)$u['passwordHash'])) {
+            $related = array();
+            foreach (($db['bookings'] ?? array()) as $b) {
+                if (($uEmail !== '' && strtolower(trim($b['email'] ?? '')) === $uEmail) || ($uTail !== '' && normalizePhoneTailPhp($b['phone'] ?? '') === $uTail)) {
+                    $related[] = formatBookingReceiptPhp($b, true, $b['manageToken'] ?? bin2hex(random_bytes(8)));
+                }
+            }
+            echo json_encode(array(
+                'success' => true,
+                'token' => bin2hex(random_bytes(16)),
+                'user' => array(
+                    'id' => $u['id'] ?? '',
+                    'businessName' => $u['businessName'] ?? '',
+                    'sector' => $u['sector'] ?? 'Biashara & Huduma',
+                    'contactPerson' => $u['contactPerson'] ?? '',
+                    'phone' => $u['phone'] ?? '',
+                    'email' => $u['email'] ?? ''
+                ),
+                'bookings' => $related,
+                'booking' => !empty($related) ? $related[0] : null
+            ));
+            exit;
+        }
+    }
+
+    // Fallback: check Web/App Booking PIN
+    $pinTrim = trim($secret);
+    $matchedBookings = array();
+    foreach (($db['bookings'] ?? array()) as $b) {
+        $bEmail = strtolower(trim($b['email'] ?? ''));
+        $bTail = normalizePhoneTailPhp($b['phone'] ?? '');
+        $cMatch = ($email !== '' && $bEmail === $email) || ($phoneTail !== '' && $bTail === $phoneTail);
+        if ($cMatch && isset($b['accessPin']) && hash_equals((string)$b['accessPin'], $pinTrim)) {
+            $matchedBookings[] = formatBookingReceiptPhp($b, true, $b['manageToken'] ?? bin2hex(random_bytes(8)));
+        }
+    }
+    if (!empty($matchedBookings)) {
+        $first = $matchedBookings[0];
+        echo json_encode(array(
+            'success' => true,
+            'user' => array(
+                'id' => $first['id'] ?? '',
+                'businessName' => $first['businessName'] ?? '',
+                'sector' => $first['sector'] ?? 'Biashara & Huduma',
+                'contactPerson' => $first['contactPerson'] ?? '',
+                'phone' => $first['phone'] ?? '',
+                'email' => $first['email'] ?? ''
+            ),
+            'bookings' => $matchedBookings,
+            'booking' => $first
+        ));
+        exit;
+    }
+
+    http_response_code(401);
+    echo json_encode(array('success' => false, 'error' => 'Invalid Email/Phone or Password/PIN.'));
     exit;
 }
 
