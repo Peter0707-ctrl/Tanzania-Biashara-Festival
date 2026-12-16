@@ -10,7 +10,9 @@ import 'package:tbf_mobile/screens/home_tab.dart';
 import 'package:tbf_mobile/screens/login_screen.dart';
 import 'package:tbf_mobile/screens/main_shell.dart';
 import 'package:tbf_mobile/screens/register_company_screen.dart';
+import 'package:tbf_mobile/screens/ticket_tab.dart';
 import 'package:tbf_mobile/services/platform_bridge.dart';
+import 'package:tbf_mobile/widgets/tbf_qr_widget.dart';
 import 'package:tbf_mobile/services/qr_matrix.dart';
 import 'package:tbf_mobile/services/tbf_api_client.dart';
 import 'package:tbf_mobile/state/tbf_store.dart';
@@ -267,5 +269,104 @@ void main() {
       store.toggleCartBooth(code);
     }
     expect(store.cart.length, 5);
+  });
+
+  testWidgets('TicketTab issues QR pass & Download strictly when PAID, locks Awaiting Payment, and states Failure', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var currentStatus = 'Awaiting Payment';
+    var currentOutcome = 'PENDING';
+    final payMock = MockClient((req) async {
+      if (req.url.path == '/api/data') {
+        return http.Response(jsonEncode({'botToken': 'tok-p', 'regions': [], 'boothPackages': []}), 200);
+      }
+      if (req.url.path == '/api/bookings') {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'accessPin': '297796',
+            'booking': {
+              'id': 'TBF-BIZ-3545',
+              'businessName': 'Kilimo X',
+              'contactPerson': 'Peter Joh',
+              'phone': '+255673190931',
+              'email': 'pj@kilimox.tz',
+              'cities': ['Dar es Salaam'],
+              'sector': 'Biashara & Huduma',
+              'packageId': 'standard-booth',
+              'packageName': 'Standard',
+              'boothCode': 'B-03',
+              'totalAmount': 350000,
+              'paymentMethod': 'Mixx by Yas',
+              'status': currentStatus,
+              'lastPaymentOutcome': currentOutcome,
+            },
+          }),
+          201,
+        );
+      }
+      if (req.url.path == '/api/bookings/lookup') {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'livePaymentStatus': currentOutcome,
+            'gatewayMessage': currentOutcome == 'PENDING' ? 'Order fetch successful' : '',
+            'booking': {
+              'id': 'TBF-BIZ-3545',
+              'businessName': 'Kilimo X',
+              'contactPerson': 'Peter Joh',
+              'phone': '+255673190931',
+              'email': 'pj@kilimox.tz',
+              'cities': ['Dar es Salaam'],
+              'sector': 'Biashara & Huduma',
+              'packageId': 'standard-booth',
+              'packageName': 'Standard',
+              'boothCode': 'B-03',
+              'totalAmount': 350000,
+              'paymentMethod': 'Mixx by Yas',
+              'status': currentStatus,
+              'lastPaymentOutcome': currentOutcome,
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final store = TbfStore(apiClient: TbfApiClient(baseUrl: 'https://biasharafestival.co.tz', client: payMock));
+    addTearDown(store.dispose);
+    await store.lookupByRef(ref: 'TBF-BIZ-3545', emailOrPhone: '+255673190931', pin: '297796');
+
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: TicketTab(store: store))));
+    await tester.pump();
+
+    // 1. Awaiting Payment: NO QR code, NO Download button, NO raw 'Order fetch successful'
+    expect(find.byType(TbfQrCode), findsNothing);
+    expect(find.text('Download / Save Pass (PNG)'), findsNothing);
+    expect(find.text('Order fetch successful'), findsNothing);
+    expect(find.text('Awaiting Payment — Ticket Locked Until Paid'), findsOneWidget);
+
+    // 2. Payment failed due to insufficient funds: NO QR, NO Download, explicit failure notice
+    currentStatus = 'Expired';
+    currentOutcome = 'INSUFFICIENT_FUNDS';
+    await store.refreshActiveBookingStatus();
+    await tester.pump();
+    expect(find.byType(TbfQrCode), findsNothing);
+    expect(find.text('Download / Save Pass (PNG)'), findsNothing);
+    expect(find.text('Transaction Failed — No Ticket Issued'), findsOneWidget);
+
+    // 3. Payment succeeded (PAID): QR pass & Download Pass appear cleanly
+    currentStatus = 'Paid';
+    currentOutcome = 'PAID';
+    await store.refreshActiveBookingStatus();
+    await tester.pump();
+    expect(find.byType(TbfQrCode), findsOneWidget);
+    expect(find.text('Payment Successful! Your Booth Pass is ready.'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Download / Save Pass (PNG)'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Download / Save Pass (PNG)'), findsOneWidget);
   });
 }

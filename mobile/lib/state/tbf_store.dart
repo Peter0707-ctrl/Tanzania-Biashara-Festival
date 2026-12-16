@@ -873,14 +873,35 @@ class TbfStore extends ChangeNotifier {
       if (res['db'] is Map<String, dynamic>) {
         _applyPublicDb(res['db'] as Map<String, dynamic>);
       }
-      final outcome = res['livePaymentStatus']?.toString();
-      final gwMsg = res['gatewayMessage']?.toString();
-      if (gwMsg != null && gwMsg.isNotEmpty) {
-        _lastGatewayFeedback = gwMsg;
+      final outcome = (res['livePaymentStatus'] ?? '').toString().toUpperCase().trim();
+      final gwMsg = (res['gatewayMessage'] ?? '').toString().trim();
+      final lowerGw = gwMsg.toLowerCase();
+      if (outcome == 'PAID') {
+        _lastGatewayFeedback = null;
       } else if (outcome == 'INSUFFICIENT_FUNDS') {
-        _lastGatewayFeedback = 'Salio halitoshi kwenye laini yako ya simu.';
+        _lastGatewayFeedback = str.tr(
+          'Muamala umefeli: Salio halitoshi kwenye laini yako ya simu.',
+          'Transaction failed: Insufficient funds on your mobile wallet.',
+          '交易失败：您的移动钱包余额不足。',
+        );
       } else if (outcome == 'CANCELLED') {
-        _lastGatewayFeedback = 'Ombi la malipo lilikatishwa.';
+        _lastGatewayFeedback = str.tr(
+          'Muamala umefeli: Ombi la malipo lilikatishwa.',
+          'Transaction failed: Payment request was cancelled.',
+          '交易失败：支付请求已取消。',
+        );
+      } else if (outcome == 'FAILED') {
+        _lastGatewayFeedback = str.tr(
+          'Muamala umefeli: Malipo hayajakamilika au muda umeisha.',
+          'Transaction failed: Payment declined or timed out.',
+          '交易失败：付款被拒绝或已超时。',
+        );
+      } else if (gwMsg.isNotEmpty &&
+          !lowerGw.contains('order fetch') &&
+          !lowerGw.contains('pending')) {
+        _lastGatewayFeedback = gwMsg;
+      } else {
+        _lastGatewayFeedback = null;
       }
       final updated = <TbfBooking>[];
       if (res['bookings'] is List) {
@@ -917,6 +938,15 @@ class TbfStore extends ChangeNotifier {
     _syncPolling();
   }
 
+  Future<void> dismissBooking(String bookingId) async {
+    _myBookings.removeWhere((x) => x.id == bookingId);
+    _activeMyBookingId = _myBookings.isNotEmpty ? _myBookings.first.id : null;
+    _lastGatewayFeedback = null;
+    notifyListeners();
+    await _persistBookings();
+    _syncPolling();
+  }
+
   Future<void> signOutExhibitor() async {
     _myBookings = [];
     _activeMyBookingId = null;
@@ -948,7 +978,7 @@ class TbfStore extends ChangeNotifier {
     _pollTimer?.cancel();
     final hasUnpaid = _myBookings.any((b) => b.isAwaitingPayment);
     if (hasUnpaid) {
-      _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
         unawaited(refreshActiveBookingStatus());
       });
     }

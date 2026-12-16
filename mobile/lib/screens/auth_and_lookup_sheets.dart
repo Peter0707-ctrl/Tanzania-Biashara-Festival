@@ -8,6 +8,7 @@ Future<void> showPinImportSheet(BuildContext context, TbfStore store) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _PinImportSheet(store: store),
   );
@@ -18,6 +19,7 @@ Future<void> showCompanyProfileSheet(BuildContext context, TbfStore store) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _CompanyProfileSheet(store: store),
   );
@@ -107,7 +109,12 @@ class _PinImportSheetState extends State<_PinImportSheet> {
   Widget build(BuildContext context) {
     final s = widget.store.str;
     return Container(
-      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        28 + MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom,
+      ),
       decoration: const BoxDecoration(
         color: TbfColors.surface,
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -256,7 +263,12 @@ class _CompanyProfileSheetState extends State<_CompanyProfileSheet> {
   Widget build(BuildContext context) {
     final s = widget.store.str;
     return Container(
-      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        28 + MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom,
+      ),
       decoration: const BoxDecoration(
         color: TbfColors.surface,
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),

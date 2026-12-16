@@ -21,6 +21,7 @@ Future<void> showMultiBoothCheckoutSheet(
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _MultiBoothWizardSheet(store: store, initialZone: initialZone),
   );
@@ -176,7 +177,7 @@ class _MultiBoothWizardSheetState extends State<_MultiBoothWizardSheet> {
       _error = null;
     });
     try {
-      final res = await widget.store.submitBookingsCheckout(
+      await widget.store.submitBookingsCheckout(
         items: prepared,
         contactPerson: contact,
         phone: phone,
@@ -188,16 +189,15 @@ class _MultiBoothWizardSheetState extends State<_MultiBoothWizardSheet> {
       if (!mounted) return;
       Navigator.of(context).pop();
       widget.store.setTab(1);
-      final pin = res['accessPin']?.toString() ?? '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           duration: const Duration(seconds: 6),
           backgroundColor: TbfColors.primary,
           content: Text(
             s.tr(
-              'Mabanda ${prepared.length} yamehifadhiwa! PIN: $pin. Angalia USSD push.',
-              'Reserved ${prepared.length} booth(s)! PIN: $pin. Approve the Selcom prompt on your phone.',
-              '已成功预订 ${prepared.length} 个展位！PIN：$pin，请在手机上确认付款。',
+              'Nafasi imehifadhiwa (dakika 10)! Lipa kwenye USSD push — tiketi yako itafunguka punde malipo yakifaulu.',
+              'Slot reserved (10 mins)! Approve Selcom USSD push — your ticket will be issued once payment succeeds.',
+              '展位已锁定10分钟！请在手机上确认付款，付款成功后将自动发放电子通行证。',
             ),
             style: const TextStyle(color: Colors.white),
           ),
@@ -238,7 +238,7 @@ class _MultiBoothWizardSheetState extends State<_MultiBoothWizardSheet> {
             final carrier = _detectCarrier(_phoneCtrl.text);
 
             return Container(
-              padding: EdgeInsets.fromLTRB(20, 12, 20, 18 + bottomInset + bottomSafe),
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 28 + bottomInset + bottomSafe),
               decoration: const BoxDecoration(
                 color: TbfColors.surface,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(28)),

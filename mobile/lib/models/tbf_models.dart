@@ -273,7 +273,16 @@ class TbfBooking {
     return s == 'paid' || s == 'confirmed';
   }
 
-  bool get isAwaitingPayment => status.toLowerCase().trim() == 'awaiting payment';
+  bool get isPaymentFailed {
+    if (isPaid) return false;
+    final out = (lastPaymentOutcome ?? '').toUpperCase().trim();
+    if (out == 'INSUFFICIENT_FUNDS' || out == 'CANCELLED' || out == 'FAILED') {
+      return true;
+    }
+    return isCancelledOrExpired;
+  }
+
+  bool get isAwaitingPayment => !isPaid && !isPaymentFailed && status.toLowerCase().trim() == 'awaiting payment';
 
   bool get isCancelledOrExpired {
     final s = status.toLowerCase().trim();

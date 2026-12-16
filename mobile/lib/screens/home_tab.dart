@@ -506,6 +506,7 @@ class HomeTab extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
         decoration: const BoxDecoration(
@@ -526,7 +527,7 @@ class HomeTab extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 28 + MediaQuery.paddingOf(ctx).bottom),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -593,7 +594,7 @@ class HomeTab extends StatelessWidget {
         initialChildSize: 0.65,
         maxChildSize: 0.9,
         builder: (_, scrollCtrl) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          padding: EdgeInsets.fromLTRB(20, 14, 20, 28 + MediaQuery.paddingOf(ctx).bottom),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -680,6 +681,7 @@ class HomeTab extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
@@ -687,9 +689,9 @@ class HomeTab extends StatelessWidget {
           return Container(
             padding: EdgeInsets.fromLTRB(
               20,
-              14,
+              16,
               20,
-              20 + MediaQuery.of(ctx).viewInsets.bottom,
+              30 + MediaQuery.viewInsetsOf(ctx).bottom + MediaQuery.paddingOf(ctx).bottom,
             ),
             decoration: const BoxDecoration(
               color: TbfColors.surface,
