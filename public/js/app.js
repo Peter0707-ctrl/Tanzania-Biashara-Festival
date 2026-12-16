@@ -7764,4 +7764,21 @@ async function sendAdminNewsletter() {
 }
 window.sendAdminNewsletter = sendAdminNewsletter;
 
-document.addEventListener('DOMContentLoaded', loadFestivalData);
+function handleLegalHashRoutes() {
+  const h = (window.location.hash || '').trim().toLowerCase();
+  if (h === '#privacy' || h === '#privacy-policy') {
+    window.location.replace('/privacy.html');
+    return true;
+  }
+  if (h === '#terms' || h === '#terms-of-service') {
+    window.location.replace('/terms.html');
+    return true;
+  }
+  return false;
+}
+window.addEventListener('hashchange', handleLegalHashRoutes);
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (handleLegalHashRoutes()) return;
+  loadFestivalData();
+});

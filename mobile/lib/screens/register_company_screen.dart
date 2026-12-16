@@ -257,7 +257,7 @@ class _RegisterCompanyScreenState extends State<RegisterCompanyScreen> {
                 Center(
                   child: GestureDetector(
                     onTap: () => launchUrl(
-                      Uri.parse('https://biasharafestival.co.tz/#privacy'),
+                      Uri.parse('https://biasharafestival.co.tz/privacy.html'),
                       mode: LaunchMode.externalApplication,
                     ),
                     child: Text(

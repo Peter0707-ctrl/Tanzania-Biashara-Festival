@@ -3267,9 +3267,13 @@ const server = http.createServer(async (req, res) => {
   const cleanSectionRoutes = new Set(['/booking', '/about', '/sponsors', '/events', '/news', '/contacts', '/login']);
   const normalizedRoute = decodedPath.replace(/\/+$/, '').toLowerCase();
   const isCleanRoute = cleanSectionRoutes.has(normalizedRoute);
-  const relativePath = (decodedPath === '/' || isCleanRoute)
-    ? 'index.html'
-    : decodedPath.replace(/^[/\\]+/, '');
+  const relativePath = (normalizedRoute === '/privacy' || normalizedRoute === '/privacy-policy')
+    ? 'privacy.html'
+    : (normalizedRoute === '/terms' || normalizedRoute === '/terms-of-service')
+      ? 'terms.html'
+      : (decodedPath === '/' || isCleanRoute)
+        ? 'index.html'
+        : decodedPath.replace(/^[/\\]+/, '');
   const resolvedPublic = path.resolve(PUBLIC_DIR);
   const resolvedTarget = path.resolve(resolvedPublic, relativePath);
   if (resolvedTarget !== resolvedPublic && !resolvedTarget.startsWith(resolvedPublic + path.sep)) {

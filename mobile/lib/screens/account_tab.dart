@@ -348,11 +348,20 @@ class AccountTab extends StatelessWidget {
             const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () => launchUrl(
-                Uri.parse('https://biasharafestival.co.tz/#privacy'),
+                Uri.parse('https://biasharafestival.co.tz/privacy.html'),
                 mode: LaunchMode.externalApplication,
               ),
-              icon: const Icon(Icons.open_in_new_rounded, size: 17),
-              label: Text(s.tr('Soma Tovutini', 'Read Full Policy Online', '在线查看完整政策')),
+              icon: const Icon(Icons.privacy_tip_outlined, size: 17),
+              label: Text(s.tr('Soma Sera ya Faragha', 'Read Privacy Policy Online', '查看完整隐私政策')),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => launchUrl(
+                Uri.parse('https://biasharafestival.co.tz/terms.html'),
+                mode: LaunchMode.externalApplication,
+              ),
+              icon: const Icon(Icons.description_outlined, size: 17),
+              label: Text(s.tr('Soma Masharti ya Matumizi', 'Read Terms of Service', '查看服务条款')),
             ),
           ],
         ),
