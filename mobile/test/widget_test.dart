@@ -138,15 +138,15 @@ void main() {
       email: 'pj004028@gmail.com',
       password: 'Password123!',
     );
-    expect(store.isAuthenticated, isTrue);
-    expect(store.profile.businessName, 'Peter Company');
-
-    await store.signOutExhibitor();
     expect(store.isAuthenticated, isFalse);
+    expect(store.profile.businessName, 'Peter Company');
 
     await store.loginAccount(identifier: '0673190931', secret: 'Password123!');
     expect(store.isAuthenticated, isTrue);
     expect(store.profile.email, 'pj004028@gmail.com');
+
+    await store.signOutExhibitor();
+    expect(store.isAuthenticated, isFalse);
   });
 
   test('TbfQrMatrix & QR payload parser extract TBF ref and pin cleanly', () {
@@ -209,15 +209,15 @@ void main() {
       email: 'amina@kilimanjaro.tz',
       password: 'Secret123',
     );
+    expect(store.isAuthenticated, isFalse);
+    expect(store.profile.businessName, 'Kilimanjaro Traders Ltd');
+
+    await store.loginAccount(identifier: 'amina@kilimanjaro.tz', secret: 'Secret123');
     expect(store.isAuthenticated, isTrue);
     expect(store.profile.businessName, 'Kilimanjaro Traders Ltd');
 
     await store.signOutExhibitor();
     expect(store.isAuthenticated, isFalse);
-
-    await store.loginAccount(identifier: 'amina@kilimanjaro.tz', secret: 'Secret123');
-    expect(store.isAuthenticated, isTrue);
-    expect(store.profile.businessName, 'Kilimanjaro Traders Ltd');
   });
 
   testWidgets('LoginScreen & RegisterCompanyScreen render standalone auth views', (tester) async {
@@ -225,10 +225,11 @@ void main() {
     final store = TbfStore(
       apiClient: TbfApiClient(baseUrl: 'https://biasharafestival.co.tz', client: _buildMockClient()),
     );
-    await tester.pumpWidget(MaterialApp(home: LoginScreen(store: store, fromLaunch: true)));
+    await tester.pumpWidget(MaterialApp(home: LoginScreen(store: store, fromLaunch: true, registeredNotice: 'Registered! Now login to continue.')));
     await tester.pump();
     expect(find.text('Sign In to Continue'), findsOneWidget);
     expect(find.text('Sign In  →'), findsOneWidget);
+    expect(find.text('Registered! Now login to continue.'), findsWidgets);
 
     await tester.pumpWidget(MaterialApp(home: RegisterCompanyScreen(store: store)));
     await tester.pump();

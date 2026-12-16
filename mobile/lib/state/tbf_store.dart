@@ -384,23 +384,11 @@ class TbfStore extends ChangeNotifier {
       sector: (user['sector'] ?? sector).toString(),
     ));
 
-    final tok = (res['token'] ?? 'auth-ok').toString();
-    await PlatformBridge.secureSet('tbf_auth_session_v1', tok);
-    _isAuthenticated = true;
+    await PlatformBridge.secureSet('tbf_auth_session_v1', '');
+    _isAuthenticated = false;
     _isDemoSession = false;
     _myBookings = [];
-
-    final list = <TbfBooking>[];
-    if (res['bookings'] is List) {
-      for (final raw in (res['bookings'] as List)) {
-        if (raw is Map<String, dynamic>) list.add(TbfBooking.fromJson(raw));
-      }
-    }
-    if (list.isNotEmpty) {
-      _upsertBookings(list);
-    } else {
-      notifyListeners();
-    }
+    notifyListeners();
   }
 
   static const String sampleEmail = 'demo@biasharafestival.co.tz';

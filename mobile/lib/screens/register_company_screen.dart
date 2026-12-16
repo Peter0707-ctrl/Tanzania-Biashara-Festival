@@ -5,7 +5,6 @@ import '../core/theme.dart';
 import '../state/tbf_store.dart';
 import '../widgets/language_pill.dart';
 import 'login_screen.dart';
-import 'main_shell.dart';
 
 /// Standalone Company Registration page (mandatory auth, separate from LoginScreen).
 class RegisterCompanyScreen extends StatefulWidget {
@@ -38,6 +37,7 @@ class _RegisterCompanyScreenState extends State<RegisterCompanyScreen> {
   }
 
   Future<void> _submitRegistration() async {
+    final s = widget.store.str;
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     setState(() {
@@ -54,7 +54,17 @@ class _RegisterCompanyScreenState extends State<RegisterCompanyScreen> {
       );
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => MainShell(store: widget.store)),
+        MaterialPageRoute(
+          builder: (_) => LoginScreen(
+            store: widget.store,
+            fromLaunch: true,
+            registeredNotice: s.tr(
+              'Umesajiliwa kikamilifu! Sasa ingia (Login).',
+              'Registered! Now login to continue.',
+              '注册成功！请立即登录。',
+            ),
+          ),
+        ),
         (_) => false,
       );
     } catch (e) {

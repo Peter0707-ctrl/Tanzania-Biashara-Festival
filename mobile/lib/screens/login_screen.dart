@@ -11,11 +11,13 @@ import 'register_company_screen.dart';
 class LoginScreen extends StatefulWidget {
   final TbfStore store;
   final bool fromLaunch;
+  final String? registeredNotice;
 
   const LoginScreen({
     super.key,
     required this.store,
     this.fromLaunch = true,
+    this.registeredNotice,
   });
 
   @override
@@ -39,6 +41,21 @@ class _LoginScreenState extends State<LoginScreen> {
       _contactCtrl.text = p.email;
     } else if (p.phone.isNotEmpty) {
       _contactCtrl.text = p.phone;
+    }
+    if (widget.registeredNotice != null && widget.registeredNotice!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 5),
+            backgroundColor: TbfColors.primary,
+            content: Text(
+              widget.registeredNotice!,
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        );
+      });
     }
   }
 
@@ -202,6 +219,34 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (widget.registeredNotice != null &&
+                            widget.registeredNotice!.isNotEmpty &&
+                            _error == null) ...[
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: TbfColors.successBg,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.check_circle_rounded, color: TbfColors.success, size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    widget.registeredNotice!,
+                                    style: TbfTheme.bodyStyle(
+                                      size: 12.5,
+                                      weight: FontWeight.w600,
+                                      color: TbfColors.primaryDark,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
                         if (_error != null) ...[
                           Container(
                             padding: const EdgeInsets.all(12),
